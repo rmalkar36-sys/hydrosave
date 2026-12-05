@@ -11,11 +11,28 @@
     <h1>HydroSave</h1>
     <p id="status" class="offline">Connecting...</p>
   </header>
-
+      <section class="alerts-section">
+      <h2>Alerts</h2>
+      <div class="alerts-list" id="alerts-list">
+        <p class="no-alerts">Loading...</p>
+      </div>
+    </section>  
+  <section class="charts-section">
+      <div class="charts-header">
+        <h2>History</h2>
+        <div class="range-buttons" id="range-buttons">
+          <button data-minutes="15">15 min</button>
+          <button data-minutes="60" class="active">1 hour</button>
+          <button data-minutes="360">6 hours</button>
+          <button data-minutes="1440">24 hours</button>
+        </div>
+      </div>
+      <div class="charts" id="charts"></div>
+    </section>
   <main>
     <section class="cards" id="cards"></section>
   </main>
-
+  <script src="chart.umd.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
