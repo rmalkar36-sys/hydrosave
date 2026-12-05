@@ -11,27 +11,55 @@
     <h1>HydroSave</h1>
     <p id="status" class="offline">Connecting...</p>
   </header>
-      <section class="alerts-section">
-      <h2>Alerts</h2>
-      <div class="alerts-list" id="alerts-list">
-        <p class="no-alerts">Loading...</p>
-      </div>
-    </section>  
-  <section class="charts-section">
-      <div class="charts-header">
-        <h2>History</h2>
-        <div class="range-buttons" id="range-buttons">
-          <button data-minutes="15">15 min</button>
-          <button data-minutes="60" class="active">1 hour</button>
-          <button data-minutes="360">6 hours</button>
-          <button data-minutes="1440">24 hours</button>
-        </div>
-      </div>
-      <div class="charts" id="charts"></div>
-    </section>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="live">Live<span id="live-dot" class="dot hidden"></span></button>
+    <button class="tab" data-tab="history">History</button>
+    <button class="tab" data-tab="control">Control</button>
+  </nav>
+
   <main>
-    <section class="cards" id="cards"></section>
+    <!-- TAB 1: live readings and active alerts -->
+    <section id="tab-live" class="tab-panel active">
+      <section class="cards" id="cards"></section>
+
+      <section class="alerts-section">
+        <h2>Active alerts</h2>
+        <div class="alerts-list" id="active-alerts-list">
+          <p class="no-alerts">Loading...</p>
+        </div>
+      </section>
+    </section>
+
+    <!-- TAB 2: charts and the full alert history -->
+    <section id="tab-history" class="tab-panel">
+      <section class="charts-section">
+        <div class="charts-header">
+          <h2>History</h2>
+          <div class="range-buttons" id="range-buttons">
+            <button data-minutes="15">15 min</button>
+            <button data-minutes="60" class="active">1 hour</button>
+            <button data-minutes="360">6 hours</button>
+            <button data-minutes="1440">24 hours</button>
+          </div>
+        </div>
+        <div class="charts" id="charts"></div>
+      </section>
+
+      <section class="alerts-section">
+        <h2>Alert history</h2>
+        <div class="alerts-list" id="history-alerts-list">
+          <p class="no-alerts">Loading...</p>
+        </div>
+      </section>
+    </section>
+
+    <!-- TAB 3: pump control (built in Step 5b) -->
+    <section id="tab-control" class="tab-panel">
+      <p class="placeholder">Pump control and the dosing calculator will appear here in the next step.</p>
+    </section>
   </main>
+
   <script src="chart.umd.min.js"></script>
   <script src="app.js"></script>
 </body>

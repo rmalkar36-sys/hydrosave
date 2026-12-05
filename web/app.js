@@ -1,9 +1,12 @@
-// ---- Settings you can change ----
+// ================= SETTINGS =================
 const DEVICE_ID = "hydrosave-01";
-const REFRESH_MS = 5000;   // ask the server every 5 seconds
+const LIVE_REFRESH_MS = 5000;      // live cards and active alerts
+const CHARTS_REFRESH_MS = 15000;   // charts and alert history (History tab only)
+const MAX_POINTS = 200;            // more points than this make charts messy
+const TABS = ["live", "history", "control"];
 
-// One entry per sensor card. min/max are PLACEHOLDER ideal ranges
-// for spinach; we will verify and make them editable later.
+// One entry per sensor card. min/max are PLACEHOLDER values; the real
+// ones are loaded from the database by loadThresholds() below.
 const SENSORS = [
   { key: "water_level_pct", label: "Water level",       unit: "%",     min: 30,  max: 100, decimals: 0 },
   { key: "ph",              label: "pH",                unit: "",      min: 5.5, max: 6.5, decimals: 2 },
@@ -15,8 +18,15 @@ const SENSORS = [
 
 const cardsEl = document.getElementById("cards");
 const statusEl = document.getElementById("status");
+let activeTab = "live";
 
-// 1) Build one card for each sensor (runs once, when the page loads)
+function findSensor(key) {
+  return SENSORS.find(function (s) { return s.key === key; });
+}
+
+// ================= LIVE TAB: SENSOR CARDS =================
+
+// Build one card per sensor (runs once, when the page loads)
 SENSORS.forEach(function (sensor) {
   const card = document.createElement("div");
   card.className = "card";
@@ -30,7 +40,7 @@ SENSORS.forEach(function (sensor) {
   cardsEl.appendChild(card);
 });
 
-// 2) Put a new value into one card and colour it
+// Put a new value into one card and colour it
 function updateCard(sensor, value) {
   const card = document.getElementById("card-" + sensor.key);
   if (value === null || value === undefined) return;
@@ -46,7 +56,7 @@ function updateCard(sensor, value) {
   card.querySelector(".badge").textContent = message;
 }
 
-// 3) Ask the server for the newest reading and update every card
+// Ask the server for the newest reading and update every card
 async function refresh() {
   try {
     const response = await fetch("/api/readings/latest?device_id=" + DEVICE_ID);
@@ -65,9 +75,73 @@ async function refresh() {
   }
 }
 
-refresh();                          // once right away
-setInterval(refresh, REFRESH_MS);   // then again and again
-// ================= HISTORY CHARTS =================
+// Replace the typed-in ranges with the ones stored in the database
+async function loadThresholds() {
+  try {
+    const response = await fetch("/api/thresholds?device_id=" + DEVICE_ID);
+    const rows = await response.json();
+    rows.forEach(function (row) {
+      const sensor = findSensor(row.sensor_key);
+      if (!sensor) return;
+      sensor.min = row.min_value;
+      sensor.max = row.max_value;
+      document.querySelector("#card-" + sensor.key + " .range").textContent =
+        "Ideal: " + sensor.min + " to " + sensor.max;
+    });
+    refresh();   // redraw the cards with the new limits
+  } catch (error) {
+    console.log("Threshold error:", error.message);
+  }
+}
+
+// ================= ALERTS (used by both tabs) =================
+
+// Draw a list of alerts into any container
+function renderAlerts(listEl, alerts, emptyText) {
+  if (alerts.length === 0) {
+    listEl.innerHTML = '<p class="no-alerts">' + emptyText + '</p>';
+    return;
+  }
+  // the text comes from our own server (sensor names and numbers only)
+  listEl.innerHTML = alerts.map(function (a) {
+    const open = a.resolved_at === null;
+    const time = new Date(a.created_at).toLocaleString([], {
+      day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"
+    });
+    return '<div class="alert-item ' + (open ? "open" : "resolved") + '">' +
+           '<span class="alert-state">' + (open ? "ACTIVE" : "Resolved") + '</span>' +
+           '<span class="alert-msg">' + a.message + '</span>' +
+           '<span class="alert-time">' + time + '</span></div>';
+  }).join("");
+}
+
+// Live tab: only the active alerts, plus the red dot on the tab
+async function refreshActiveAlerts() {
+  const list = document.getElementById("active-alerts-list");
+  const dot = document.getElementById("live-dot");
+  try {
+    const response = await fetch("/api/alerts?device_id=" + DEVICE_ID + "&status=open&limit=50");
+    const alerts = await response.json();
+    renderAlerts(list, alerts, "No active alerts. All good.");
+    dot.classList.toggle("hidden", alerts.length === 0);
+  } catch (error) {
+    list.innerHTML = '<p class="no-alerts">Could not load alerts.</p>';
+  }
+}
+
+// History tab: the full list, active and resolved
+async function refreshAlertHistory() {
+  const list = document.getElementById("history-alerts-list");
+  try {
+    const response = await fetch("/api/alerts?device_id=" + DEVICE_ID + "&limit=50");
+    const alerts = await response.json();
+    renderAlerts(list, alerts, "No alerts yet.");
+  } catch (error) {
+    list.innerHTML = '<p class="no-alerts">Could not load alert history.</p>';
+  }
+}
+
+// ================= HISTORY TAB: CHARTS =================
 
 // One entry per chart. A chart can hold several lines (series).
 const CHARTS = [
@@ -81,18 +155,11 @@ const CHARTS = [
 ];
 
 const LINE_COLOURS = ["#2e8b57", "#2980b9"];
-const HISTORY_REFRESH_MS = 15000;   // charts refresh every 15 seconds
-const MAX_POINTS = 200;             // more points than this make charts messy
-
 let selectedMinutes = 60;
 const chartObjects = {};
 const chartsEl = document.getElementById("charts");
 
-function findSensor(key) {
-  return SENSORS.find(function (s) { return s.key === key; });
-}
-
-// 1) Build the empty charts once, when the page loads
+// Build the empty charts once, when the page loads
 CHARTS.forEach(function (cfg) {
   const box = document.createElement("div");
   box.className = "chart-box";
@@ -131,7 +198,6 @@ CHARTS.forEach(function (cfg) {
   chartObjects[cfg.id] = { chart: chart, sensor: sensor };
 });
 
-// 2) Helpers
 function downsample(rows) {
   if (rows.length <= MAX_POINTS) return rows;
   const step = Math.ceil(rows.length / MAX_POINTS);
@@ -147,7 +213,7 @@ function formatLabel(isoText) {
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-// 3) Fetch the history and push it into every chart
+// Fetch the history and push it into every chart
 async function refreshCharts() {
   try {
     const url = "/api/readings/history?device_id=" + DEVICE_ID +
@@ -174,7 +240,7 @@ async function refreshCharts() {
   }
 }
 
-// 4) Range buttons
+// Range buttons (15 min, 1 hour, ...)
 document.querySelectorAll("#range-buttons button").forEach(function (button) {
   button.addEventListener("click", function () {
     selectedMinutes = Number(button.dataset.minutes);
@@ -186,60 +252,50 @@ document.querySelectorAll("#range-buttons button").forEach(function (button) {
   });
 });
 
-refreshCharts();
-setInterval(refreshCharts, HISTORY_REFRESH_MS);
-// ================= THRESHOLDS AND ALERTS =================
+// ================= TABS =================
 
-const ALERTS_REFRESH_MS = 5000;
+function showTab(name) {
+  activeTab = name;
 
-// Replace the typed-in ranges with the ones stored in the database
-async function loadThresholds() {
-  try {
-    const response = await fetch("/api/thresholds?device_id=" + DEVICE_ID);
-    const rows = await response.json();
-    rows.forEach(function (row) {
-      const sensor = findSensor(row.sensor_key);
-      if (!sensor) return;
-      sensor.min = row.min_value;
-      sensor.max = row.max_value;
-      document.querySelector("#card-" + sensor.key + " .range").textContent =
-        "Ideal: " + sensor.min + " to " + sensor.max;
-    });
-    refresh();          // redraw the cards with the new limits
-    refreshCharts();    // redraw the dashed lines
-  } catch (error) {
-    console.log("Threshold error:", error.message);
+  document.querySelectorAll(".tab-panel").forEach(function (panel) {
+    panel.classList.toggle("active", panel.id === "tab-" + name);
+  });
+  document.querySelectorAll("#tabs .tab").forEach(function (button) {
+    button.classList.toggle("active", button.dataset.tab === name);
+  });
+
+  // remember the tab in the address, so a page reload stays on it
+  window.history.replaceState(null, "", "#" + name);
+
+  if (name === "live") {
+    refresh();
+    refreshActiveAlerts();
+  }
+  if (name === "history") {
+    // charts built while hidden need a resize once they are visible
+    Object.values(chartObjects).forEach(function (item) { item.chart.resize(); });
+    refreshCharts();
+    refreshAlertHistory();
   }
 }
 
-// Show the newest alerts, active ones marked in red
-async function refreshAlerts() {
-  const list = document.getElementById("alerts-list");
-  try {
-    const response = await fetch("/api/alerts?device_id=" + DEVICE_ID + "&limit=15");
-    const alerts = await response.json();
+document.querySelectorAll("#tabs .tab").forEach(function (button) {
+  button.addEventListener("click", function () { showTab(button.dataset.tab); });
+});
 
-    if (alerts.length === 0) {
-      list.innerHTML = '<p class="no-alerts">No alerts yet. All good.</p>';
-      return;
-    }
+// ================= START =================
 
-    // the text comes from our own server (sensor names and numbers only)
-    list.innerHTML = alerts.map(function (a) {
-      const open = a.resolved_at === null;
-      const time = new Date(a.created_at).toLocaleString([], {
-        day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"
-      });
-      return '<div class="alert-item ' + (open ? "open" : "resolved") + '">' +
-             '<span class="alert-state">' + (open ? "ACTIVE" : "Resolved") + '</span>' +
-             '<span class="alert-msg">' + a.message + '</span>' +
-             '<span class="alert-time">' + time + '</span></div>';
-    }).join("");
-  } catch (error) {
-    list.innerHTML = '<p class="no-alerts">Could not load alerts.</p>';
+setInterval(refresh, LIVE_REFRESH_MS);
+setInterval(refreshActiveAlerts, LIVE_REFRESH_MS);
+setInterval(function () {
+  if (activeTab === "history") {      // History only loads while it is open
+    refreshCharts();
+    refreshAlertHistory();
   }
-}
+}, CHARTS_REFRESH_MS);
 
 loadThresholds();
-refreshAlerts();
-setInterval(refreshAlerts, ALERTS_REFRESH_MS);
+refreshActiveAlerts();
+
+const startTab = window.location.hash.replace("#", "");
+showTab(TABS.includes(startTab) ? startTab : "live");
