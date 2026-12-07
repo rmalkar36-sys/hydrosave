@@ -292,11 +292,11 @@ function showTab(name) {
 document.querySelectorAll("#tabs .tab").forEach(function (button) {
   button.addEventListener("click", function () { showTab(button.dataset.tab); });
 });
-// ================= CONTROL TAB: WATER PUMP =================
+// ================= CONTROL TAB: CIRCULATION PUMP =================
 
-const waterStateEl = document.getElementById("water-state");
-const waterHelpEl = document.getElementById("water-help");
-const waterManualEl = document.getElementById("water-manual");
+const circStateEl = document.getElementById("circ-state");
+const circHelpEl = document.getElementById("circ-help");
+const circManualEl = document.getElementById("circ-manual");
 const controlMsgEl = document.getElementById("control-msg");
 const pumpLogEl = document.getElementById("pump-log");
 
@@ -332,20 +332,20 @@ async function refreshControl() {
     const response = await fetch("/api/pumps?device_id=" + DEVICE_ID);
     const data = await response.json();
 
-    const water = data.pumps.find(function (p) { return p.pump_key === "water"; });
-    if (water) {
-      waterStateEl.textContent = water.is_on ? "ON" : "OFF";
-      waterStateEl.className = "pump-state " + (water.is_on ? "on" : "off");
+    const pump = data.pumps.find(function (p) { return p.pump_key === "circulation"; });
+    if (pump) {
+      circStateEl.textContent = pump.is_on ? "ON" : "OFF";
+      circStateEl.className = "pump-state " + (pump.is_on ? "on" : "off");
 
-      document.querySelectorAll("#water-mode button").forEach(function (b) {
-        b.classList.toggle("active", b.dataset.mode === water.mode);
+      document.querySelectorAll("#circ-mode button").forEach(function (b) {
+        b.classList.toggle("active", b.dataset.mode === pump.mode);
       });
 
-      const manual = water.mode === "manual";
-      waterManualEl.classList.toggle("hidden", !manual);
-      waterHelpEl.textContent = manual
-        ? "Manual mode: you decide when the pump runs. It still stops by itself when the tank is full (98%)."
-        : "Auto mode: the pump turns ON below the minimum water level and OFF at 90%.";
+      const manual = pump.mode === "manual";
+      circManualEl.classList.toggle("hidden", !manual);
+      circHelpEl.textContent = manual
+        ? "Manual mode: you decide when the pump runs. It still stops by itself when the tank is full (" + data.safety_level + "%)."
+        : "Auto mode: the pump turns ON when the water level falls below " + data.min_level + "% and OFF when it reaches " + data.stop_level + "%.";
     }
 
     if (data.log.length === 0) {
@@ -367,35 +367,19 @@ async function refreshControl() {
   }
 }
 
-document.querySelectorAll("#water-mode button").forEach(function (button) {
+document.querySelectorAll("#circ-mode button").forEach(function (button) {
   button.addEventListener("click", function () {
-    sendControl("/api/pumps/water/mode", { mode: button.dataset.mode });
+    sendControl("/api/pumps/circulation/mode", { mode: button.dataset.mode });
   });
 });
-document.getElementById("water-on").addEventListener("click", function () {
-  sendControl("/api/pumps/water/set", { on: true });
+document.getElementById("circ-on").addEventListener("click", function () {
+  sendControl("/api/pumps/circulation/set", { on: true });
 });
-document.getElementById("water-off").addEventListener("click", function () {
-  sendControl("/api/pumps/water/set", { on: false });
+document.getElementById("circ-off").addEventListener("click", function () {
+  sendControl("/api/pumps/circulation/set", { on: false });
 });
 
 // keep the Control tab fresh while it is open
 setInterval(function () {
   if (activeTab === "control") refreshControl();
 }, 3000);
-// ================= START =================
-
-setInterval(refresh, LIVE_REFRESH_MS);
-setInterval(refreshActiveAlerts, LIVE_REFRESH_MS);
-setInterval(function () {
-  if (activeTab === "history") {      // History only loads while it is open
-    refreshCharts();
-    refreshAlertHistory();
-  }
-}, CHARTS_REFRESH_MS);
-
-loadThresholds();
-refreshActiveAlerts();
-
-const startTab = window.location.hash.replace("#", "");
-showTab(TABS.includes(startTab) ? startTab : "live");
