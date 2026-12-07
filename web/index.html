@@ -54,9 +54,39 @@
       </section>
     </section>
 
-    <!-- TAB 3: pump control (built in Step 5b) -->
+    <!-- TAB 3: pump control -->
     <section id="tab-control" class="tab-panel">
-      <p class="placeholder">Pump control and the dosing calculator will appear here in the next step.</p>
+      <section class="control-section">
+        <h2>Water pump</h2>
+        <div class="pump-card">
+          <div class="pump-top">
+            <div>
+              <div class="label">Status</div>
+              <div class="pump-state off" id="water-state">--</div>
+            </div>
+            <div>
+              <div class="label">Mode</div>
+              <div class="mode-switch" id="water-mode">
+                <button data-mode="auto">Auto</button>
+                <button data-mode="manual">Manual</button>
+              </div>
+            </div>
+          </div>
+          <p class="pump-help" id="water-help"></p>
+          <div class="manual-buttons hidden" id="water-manual">
+            <button id="water-on" class="btn-on">Turn ON</button>
+            <button id="water-off" class="btn-off">Turn OFF</button>
+          </div>
+          <p class="control-msg" id="control-msg"></p>
+        </div>
+      </section>
+
+      <section class="alerts-section">
+        <h2>Pump log</h2>
+        <div class="alerts-list" id="pump-log">
+          <p class="no-alerts">Loading...</p>
+        </div>
+      </section>
     </section>
   </main>
 

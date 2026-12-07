@@ -23,6 +23,10 @@ SENSOR_NAMES = {
     "humidity_pct": "Humidity",
 }
 
+# Water pump rules (percent of tank)
+WATER_REFILL_TO = 90      # in auto mode the pump switches OFF at this level
+WATER_FULL_SAFETY = 98    # in EVERY mode the pump is forced OFF at this level
+
 
 def get_connection():
     return mysql.connector.connect(
@@ -47,6 +51,17 @@ def to_float(value):
     except (TypeError, ValueError):
         return None
 
+
+def query_all(conn, sql, params=()):
+    # run a SELECT and return every row as a dictionary
+    cursor = conn.cursor(dictionary=True)
+    cursor.execute(sql, params)
+    rows = cursor.fetchall()
+    cursor.close()
+    return rows
+
+
+# ---------------- alerts ----------------
 
 def check_alerts(conn, device_id, data):
     # Compare each sensor value with its limits, then open or close alerts
@@ -95,6 +110,67 @@ def check_alerts(conn, device_id, data):
     conn.commit()
 
 
+# ---------------- pumps ----------------
+
+def set_pump(conn, device_id, pump_key, is_on, reason):
+    # change the pump state and write one line in the log
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE pumps SET is_on = %s WHERE device_id = %s AND pump_key = %s",
+        (1 if is_on else 0, device_id, pump_key))
+    cursor.execute(
+        "INSERT INTO pump_log (device_id, pump_key, action, reason) "
+        "VALUES (%s, %s, %s, %s)",
+        (device_id, pump_key, "on" if is_on else "off", reason))
+    conn.commit()
+    cursor.close()
+
+
+def run_water_pump_logic(conn, device_id, level):
+    # called every time a new water level arrives
+    rows = query_all(
+        conn, "SELECT mode, is_on FROM pumps "
+              "WHERE device_id = %s AND pump_key = 'water'", (device_id,))
+    if not rows:
+        return
+    mode = rows[0]["mode"]
+    is_on = bool(rows[0]["is_on"])
+
+    # 1) safety first, in every mode
+    if is_on and level >= WATER_FULL_SAFETY:
+        set_pump(conn, device_id, "water", False,
+                 f"Safety stop: tank full ({level}%)")
+        return
+
+    # 2) the automatic rule
+    if mode != "auto":
+        return
+    limits = query_all(
+        conn, "SELECT min_value FROM thresholds "
+              "WHERE device_id = %s AND sensor_key = 'water_level_pct'",
+        (device_id,))
+    if not limits:
+        return
+    min_level = limits[0]["min_value"]
+
+    if (not is_on) and level < min_level:
+        set_pump(conn, device_id, "water", True,
+                 f"Auto: water level {level}% is below {min_level}%")
+    elif is_on and level >= WATER_REFILL_TO:
+        set_pump(conn, device_id, "water", False,
+                 f"Auto: refilled to {level}%")
+
+
+def pump_states(conn, device_id):
+    # the answer the ESP32 reads: {"water": "on"} or {"water": "off"}
+    rows = query_all(
+        conn, "SELECT pump_key, is_on FROM pumps WHERE device_id = %s",
+        (device_id,))
+    return {r["pump_key"]: ("on" if r["is_on"] else "off") for r in rows}
+
+
+# ---------------- pages and readings ----------------
+
 @app.route("/")
 def dashboard():
     return app.send_static_file("index.html")
@@ -117,12 +193,13 @@ def receive_reading():
     data = request.get_json(silent=True)
     if not data or "device_id" not in data:
         return jsonify({"error": "device_id is required"}), 400
+    device_id = data["device_id"]
 
     # %s placeholders keep the values separate from the SQL text,
     # which is what protects against SQL injection
     sql = ("INSERT INTO readings (device_id, " + ", ".join(FIELDS) + ") "
            "VALUES (%s, " + ", ".join(["%s"] * len(FIELDS)) + ")")
-    values = [data["device_id"]] + [data.get(field) for field in FIELDS]
+    values = [device_id] + [data.get(field) for field in FIELDS]
 
     conn = get_connection()
     try:
@@ -130,10 +207,19 @@ def receive_reading():
         cursor.execute(sql, values)
         conn.commit()
         new_id = cursor.lastrowid
-        check_alerts(conn, data["device_id"], data)
+        cursor.close()
+
+        check_alerts(conn, device_id, data)
+
+        level = to_float(data.get("water_level_pct"))
+        if level is not None:
+            run_water_pump_logic(conn, device_id, level)
+
+        pumps = pump_states(conn, device_id)
     finally:
         conn.close()
-    return jsonify({"saved": True, "id": new_id}), 201
+    # the reply carries the pump commands for the device
+    return jsonify({"saved": True, "id": new_id, "pumps": pumps}), 201
 
 
 @app.route("/api/readings/latest")
@@ -141,16 +227,14 @@ def get_latest():
     device_id = request.args.get("device_id", "hydrosave-01")
     conn = get_connection()
     try:
-        cursor = conn.cursor(dictionary=True)
-        cursor.execute(
-            "SELECT * FROM readings WHERE device_id = %s "
-            "ORDER BY id DESC LIMIT 1", (device_id,))
-        row = cursor.fetchone()
+        rows = query_all(
+            conn, "SELECT * FROM readings WHERE device_id = %s "
+                  "ORDER BY id DESC LIMIT 1", (device_id,))
     finally:
         conn.close()
-    if row is None:
+    if not rows:
         return jsonify({"message": "no readings yet"}), 404
-    return jsonify(clean_row(row))
+    return jsonify(clean_row(rows[0]))
 
 
 @app.route("/api/readings/history")
@@ -164,12 +248,10 @@ def get_history():
 
     conn = get_connection()
     try:
-        cursor = conn.cursor(dictionary=True)
-        cursor.execute(
-            "SELECT * FROM readings WHERE device_id = %s "
-            "AND recorded_at >= NOW() - INTERVAL %s MINUTE "
-            "ORDER BY id DESC LIMIT %s", (device_id, minutes, limit))
-        rows = cursor.fetchall()
+        rows = query_all(
+            conn, "SELECT * FROM readings WHERE device_id = %s "
+                  "AND recorded_at >= NOW() - INTERVAL %s MINUTE "
+                  "ORDER BY id DESC LIMIT %s", (device_id, minutes, limit))
     finally:
         conn.close()
     rows.reverse()   # oldest first, which is what charts expect
@@ -181,11 +263,9 @@ def get_thresholds():
     device_id = request.args.get("device_id", "hydrosave-01")
     conn = get_connection()
     try:
-        cursor = conn.cursor(dictionary=True)
-        cursor.execute(
-            "SELECT sensor_key, min_value, max_value FROM thresholds "
-            "WHERE device_id = %s", (device_id,))
-        rows = cursor.fetchall()
+        rows = query_all(
+            conn, "SELECT sensor_key, min_value, max_value FROM thresholds "
+                  "WHERE device_id = %s", (device_id,))
     finally:
         conn.close()
     return jsonify(rows)
@@ -208,12 +288,88 @@ def get_alerts():
 
     conn = get_connection()
     try:
-        cursor = conn.cursor(dictionary=True)
-        cursor.execute(sql, (device_id, limit))
-        rows = cursor.fetchall()
+        rows = query_all(conn, sql, (device_id, limit))
     finally:
         conn.close()
     return jsonify([clean_row(row) for row in rows])
+
+
+# ---------------- pump control ----------------
+
+@app.route("/api/pumps")
+def get_pumps():
+    device_id = request.args.get("device_id", "hydrosave-01")
+    conn = get_connection()
+    try:
+        pumps = query_all(
+            conn, "SELECT pump_key, mode, is_on, updated_at FROM pumps "
+                  "WHERE device_id = %s", (device_id,))
+        log = query_all(
+            conn, "SELECT pump_key, action, reason, created_at FROM pump_log "
+                  "WHERE device_id = %s ORDER BY id DESC LIMIT 10",
+            (device_id,))
+    finally:
+        conn.close()
+    for pump in pumps:
+        pump["is_on"] = bool(pump["is_on"])
+    return jsonify({"pumps": [clean_row(p) for p in pumps],
+                    "log": [clean_row(entry) for entry in log]})
+
+
+@app.route("/api/pumps/water/mode", methods=["POST"])
+def set_water_mode():
+    data = request.get_json(silent=True) or {}
+    device_id = data.get("device_id", "hydrosave-01")
+    mode = data.get("mode")
+    if mode not in ("auto", "manual"):
+        return jsonify({"error": "mode must be auto or manual"}), 400
+
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE pumps SET mode = %s WHERE device_id = %s "
+            "AND pump_key = 'water'", (mode, device_id))
+        cursor.execute(
+            "INSERT INTO pump_log (device_id, pump_key, action, reason) "
+            "VALUES (%s, 'water', 'mode', %s)",
+            (device_id, f"Mode set to {mode}"))
+        conn.commit()
+        cursor.close()
+    finally:
+        conn.close()
+    return jsonify({"mode": mode})
+
+
+@app.route("/api/pumps/water/set", methods=["POST"])
+def set_water_pump():
+    data = request.get_json(silent=True) or {}
+    device_id = data.get("device_id", "hydrosave-01")
+    want_on = bool(data.get("on"))
+
+    conn = get_connection()
+    try:
+        rows = query_all(
+            conn, "SELECT mode FROM pumps WHERE device_id = %s "
+                  "AND pump_key = 'water'", (device_id,))
+        if not rows:
+            return jsonify({"error": "pump not found"}), 404
+        if rows[0]["mode"] != "manual":
+            return jsonify({"error": "Switch to manual mode first"}), 400
+
+        if want_on:
+            latest = query_all(
+                conn, "SELECT water_level_pct FROM readings "
+                      "WHERE device_id = %s ORDER BY id DESC LIMIT 1",
+                (device_id,))
+            level = to_float(latest[0]["water_level_pct"]) if latest else None
+            if level is not None and level >= WATER_FULL_SAFETY:
+                return jsonify({"error": f"Tank is already full ({level}%)"}), 400
+
+        set_pump(conn, device_id, "water", want_on, "Manual command")
+    finally:
+        conn.close()
+    return jsonify({"water": "on" if want_on else "off"})
 
 
 if __name__ == "__main__":

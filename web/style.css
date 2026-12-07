@@ -178,3 +178,55 @@ header h1 { margin: 0; }
 }
 .chart-box h3 { margin: 0 0 8px; font-size: 16px; }
 .canvas-wrap { position: relative; height: 240px; }
+/* ---------- control tab ---------- */
+.hidden { display: none !important; }
+
+.control-section { padding: 8px 24px 8px; }
+.control-section h2 { margin: 0 0 8px; }
+
+.pump-card {
+  background: var(--card);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+
+.pump-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 32px;
+  align-items: flex-end;
+}
+
+.pump-state { font-size: 34px; font-weight: 800; }
+.pump-state.on { color: var(--ok); }
+.pump-state.off { color: var(--muted); }
+
+.mode-switch button, .manual-buttons button {
+  border: 1px solid #b9c7be;
+  background: #fff;
+  padding: 10px 18px;
+  font-size: 15px;
+  cursor: pointer;
+}
+.mode-switch button:first-child { border-radius: 999px 0 0 999px; }
+.mode-switch button:last-child { border-radius: 0 999px 999px 0; border-left: none; }
+.mode-switch button.active {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #fff;
+}
+
+.pump-help { color: var(--muted); font-size: 14px; margin: 14px 0 8px; }
+
+.manual-buttons { display: flex; gap: 12px; margin-top: 8px; }
+.manual-buttons button { border-radius: 10px; font-weight: 700; }
+.btn-on { background: var(--ok) !important; border-color: var(--ok) !important; color: #fff; }
+.btn-off { background: #fff; color: var(--alert); border-color: var(--alert) !important; }
+
+.control-msg { min-height: 20px; margin: 10px 0 0; font-size: 14px; color: var(--ok); }
+.control-msg.error { color: var(--alert); }
+
+.alert-item.log-on .alert-state { background: var(--ok); color: #fff; }
+.alert-item.log-off .alert-state { background: #e4e9e6; color: var(--text); }
+.alert-item.log-mode .alert-state { background: #d9e6f2; color: #1f4e79; }

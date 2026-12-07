@@ -277,12 +277,112 @@ function showTab(name) {
     refreshCharts();
     refreshAlertHistory();
   }
-}
+      if (name === "history") {
+      // charts built while hidden need a resize once they are visible
+      Object.values(chartObjects).forEach(function (item) { item.chart.resize(); });
+      refreshCharts();
+      refreshAlertHistory();
+    }
+    if (name === "control") {
+      refreshControl();
+    }
+  }
+
 
 document.querySelectorAll("#tabs .tab").forEach(function (button) {
   button.addEventListener("click", function () { showTab(button.dataset.tab); });
 });
+// ================= CONTROL TAB: WATER PUMP =================
 
+const waterStateEl = document.getElementById("water-state");
+const waterHelpEl = document.getElementById("water-help");
+const waterManualEl = document.getElementById("water-manual");
+const controlMsgEl = document.getElementById("control-msg");
+const pumpLogEl = document.getElementById("pump-log");
+
+function showControlMessage(text, isError) {
+  controlMsgEl.textContent = text;
+  controlMsgEl.className = "control-msg" + (isError ? " error" : "");
+}
+
+// Send one command to the server, then redraw the tab
+async function sendControl(url, body) {
+  try {
+    const payload = Object.assign({ device_id: DEVICE_ID }, body);
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      showControlMessage(result.error || "Request failed", true);
+    } else {
+      showControlMessage("Saved. The pump follows at the next sensor update.", false);
+    }
+  } catch (error) {
+    showControlMessage("Could not reach the server.", true);
+  }
+  refreshControl();
+}
+
+// Read the pump state and the log from the server and draw them
+async function refreshControl() {
+  try {
+    const response = await fetch("/api/pumps?device_id=" + DEVICE_ID);
+    const data = await response.json();
+
+    const water = data.pumps.find(function (p) { return p.pump_key === "water"; });
+    if (water) {
+      waterStateEl.textContent = water.is_on ? "ON" : "OFF";
+      waterStateEl.className = "pump-state " + (water.is_on ? "on" : "off");
+
+      document.querySelectorAll("#water-mode button").forEach(function (b) {
+        b.classList.toggle("active", b.dataset.mode === water.mode);
+      });
+
+      const manual = water.mode === "manual";
+      waterManualEl.classList.toggle("hidden", !manual);
+      waterHelpEl.textContent = manual
+        ? "Manual mode: you decide when the pump runs. It still stops by itself when the tank is full (98%)."
+        : "Auto mode: the pump turns ON below the minimum water level and OFF at 90%.";
+    }
+
+    if (data.log.length === 0) {
+      pumpLogEl.innerHTML = '<p class="no-alerts">No pump activity yet.</p>';
+    } else {
+      pumpLogEl.innerHTML = data.log.map(function (entry) {
+        const time = new Date(entry.created_at).toLocaleString([], {
+          day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit"
+        });
+        const label = entry.action === "mode" ? "MODE" : entry.action.toUpperCase();
+        return '<div class="alert-item log-' + entry.action + '">' +
+               '<span class="alert-state">' + label + '</span>' +
+               '<span class="alert-msg">' + entry.reason + '</span>' +
+               '<span class="alert-time">' + time + '</span></div>';
+      }).join("");
+    }
+  } catch (error) {
+    pumpLogEl.innerHTML = '<p class="no-alerts">Could not load pump data.</p>';
+  }
+}
+
+document.querySelectorAll("#water-mode button").forEach(function (button) {
+  button.addEventListener("click", function () {
+    sendControl("/api/pumps/water/mode", { mode: button.dataset.mode });
+  });
+});
+document.getElementById("water-on").addEventListener("click", function () {
+  sendControl("/api/pumps/water/set", { on: true });
+});
+document.getElementById("water-off").addEventListener("click", function () {
+  sendControl("/api/pumps/water/set", { on: false });
+});
+
+// keep the Control tab fresh while it is open
+setInterval(function () {
+  if (activeTab === "control") refreshControl();
+}, 3000);
 // ================= START =================
 
 setInterval(refresh, LIVE_REFRESH_MS);
