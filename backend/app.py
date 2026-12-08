@@ -384,6 +384,5 @@ def set_circulation_pump():
         conn.close()
     return jsonify({"circulation": "on" if want_on else "off"})
 
-
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000, debug=True)

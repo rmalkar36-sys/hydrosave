@@ -277,21 +277,15 @@ function showTab(name) {
     refreshCharts();
     refreshAlertHistory();
   }
-      if (name === "history") {
-      // charts built while hidden need a resize once they are visible
-      Object.values(chartObjects).forEach(function (item) { item.chart.resize(); });
-      refreshCharts();
-      refreshAlertHistory();
-    }
-    if (name === "control") {
-      refreshControl();
-    }
+  if (name === "control") {
+    refreshControl();
   }
-
+}
 
 document.querySelectorAll("#tabs .tab").forEach(function (button) {
   button.addEventListener("click", function () { showTab(button.dataset.tab); });
 });
+
 // ================= CONTROL TAB: CIRCULATION PUMP =================
 
 const circStateEl = document.getElementById("circ-state");
@@ -383,3 +377,20 @@ document.getElementById("circ-off").addEventListener("click", function () {
 setInterval(function () {
   if (activeTab === "control") refreshControl();
 }, 3000);
+
+// ================= START =================
+
+setInterval(refresh, LIVE_REFRESH_MS);
+setInterval(refreshActiveAlerts, LIVE_REFRESH_MS);
+setInterval(function () {
+  if (activeTab === "history") {      // History only loads while it is open
+    refreshCharts();
+    refreshAlertHistory();
+  }
+}, CHARTS_REFRESH_MS);
+
+loadThresholds();
+refreshActiveAlerts();
+
+const startTab = window.location.hash.replace("#", "");
+showTab(TABS.includes(startTab) ? startTab : "live");
