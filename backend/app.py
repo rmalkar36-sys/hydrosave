@@ -1,8 +1,15 @@
 import os
+import re
+import smtplib
+import threading
 from datetime import datetime
+from email.message import EmailMessage
 
 import mysql.connector
+import phonenumbers
+import requests
 from dotenv import load_dotenv
+from email_validator import validate_email, EmailNotValidError
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 
@@ -25,10 +32,13 @@ SENSOR_NAMES = {
 
 # Circulation pump rules (percent of reservoir)
 # The pump turns ON below the minimum water level (stored in the database,
-# currently 20) and in auto mode turns OFF when the level reaches this value:
+# 30 as in the synopsis) and in auto mode turns OFF when it reaches this:
 WATER_STOP_AT = 90
 # In EVERY mode the pump is forced OFF at this level:
 WATER_FULL_SAFETY = 98
+
+# letters in groups, separated by spaces, dots, apostrophes or hyphens
+NAME_PATTERN = re.compile(r"[^\W\d_]+(?:[ .'\-]+[^\W\d_]+)*\.?")
 
 
 def get_connection():
@@ -79,6 +89,154 @@ def latest_reading(conn, device_id):
     return rows[0] if rows else None
 
 
+# ---------------- checking what the user types ----------------
+
+def check_email(address):
+    # returns (clean address, "") or (None, reason)
+    try:
+        check_dns = os.getenv("EMAIL_DNS_CHECK", "1") == "1"
+        result = validate_email(address, check_deliverability=check_dns)
+        return result.normalized, ""
+    except EmailNotValidError as error:
+        return None, "That email address is not valid: " + str(error)
+
+
+def check_phone(raw, country):
+    # returns (number in +countrycode form, "") or (None, reason)
+    try:
+        number = phonenumbers.parse(raw, country)
+    except phonenumbers.NumberParseException:
+        return None, "That phone number could not be read. Use digits only."
+    if not phonenumbers.is_valid_number_for_region(number, country):
+        return None, "That is not a valid phone number for the selected country."
+    return phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.E164), ""
+
+
+def check_location(location, country):
+    # returns "" when fine, otherwise the reason. No internet never blocks saving.
+    letters = re.findall(r"[^\W\d_]", location)
+    if (len(location) > 100 or len(letters) < 2
+            or not re.fullmatch(r"[^\W\d_][\w .,'()\-]*", location)):
+        return "Enter a real place name, for example Pune or Pimpri-Chinchwad."
+    try:
+        answer = requests.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={"q": location, "countrycodes": country.lower(),
+                    "format": "json", "limit": 1},
+            headers={"User-Agent": "HydroSave-college-project/1.0"},
+            timeout=5)
+        if answer.status_code == 200 and not answer.json():
+            return f"We could not find '{location}' in the selected country. Check the spelling."
+    except (requests.RequestException, ValueError):
+        pass
+    return ""
+
+
+# ---------------- profile and notifications ----------------
+
+def get_profile(conn):
+    rows = query_all(conn, "SELECT * FROM user_profile WHERE id = 1")
+    return rows[0] if rows else None
+
+
+def profile_json(profile):
+    if profile is None:
+        profile = {"full_name": "", "email": "", "phone": "", "country": "IN",
+                   "location": "", "crop": "Indian spinach", "notify_app": 0,
+                   "notify_sms": 0, "notify_email": 0, "sms_consent": 0,
+                   "onboarded": 0}
+    return {
+        "full_name": profile["full_name"],
+        "email": profile["email"],
+        "phone": profile["phone"],
+        "country": profile["country"],
+        "location": profile["location"],
+        "crop": profile["crop"],
+        "notify_app": bool(profile["notify_app"]),
+        "notify_sms": bool(profile["notify_sms"]),
+        "notify_email": bool(profile["notify_email"]),
+        "sms_consent": bool(profile["sms_consent"]),
+        "onboarded": bool(profile["onboarded"]),
+    }
+
+
+def send_email(to_address, subject, body):
+    # Needs SMTP_HOST, SMTP_USER and SMTP_PASSWORD in the .env file
+    host = os.getenv("SMTP_HOST")
+    user = os.getenv("SMTP_USER")
+    password = os.getenv("SMTP_PASSWORD")
+    if not host or not user or not password:
+        return "not configured"
+    try:
+        message = EmailMessage()
+        message["Subject"] = subject
+        message["From"] = os.getenv("SMTP_FROM", user)
+        message["To"] = to_address
+        message.set_content(body)
+        port = int(os.getenv("SMTP_PORT", "587"))
+        with smtplib.SMTP(host, port, timeout=10) as server:
+            server.starttls()
+            server.login(user, password)
+            server.send_message(message)
+        return "sent"
+    except Exception as error:
+        return f"failed ({type(error).__name__})"
+
+
+def send_sms(phone_number, text):
+    # No SMS provider is connected yet, so this only pretends to send.
+    # When a provider (Twilio, Fast2SMS, MSG91...) is chosen, the real
+    # sending code goes here and returns "sent" or "failed".
+    return "simulated (no provider yet)"
+
+
+def deliver_outside_channels(notification_id, profile, wants_email,
+                             wants_sms, title, message):
+    # runs in a background thread so slow email or SMS never delays the sensor
+    parts = ["In app: saved"]
+    if wants_email:
+        parts.append("Email: " + send_email(profile["email"],
+                                            "HydroSave: " + title, message))
+    if wants_sms:
+        parts.append("SMS: " + send_sms(profile["phone"], "HydroSave: " + message))
+    try:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE notifications SET channels = %s WHERE id = %s",
+                (" | ".join(parts), notification_id))
+            conn.commit()
+            cursor.close()
+        finally:
+            conn.close()
+    except mysql.connector.Error:
+        pass
+
+
+def notify(conn, device_id, alert_id, title, message):
+    # save the message in the inbox, then send email / SMS if the user allowed it
+    profile = get_profile(conn)
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO notifications (device_id, alert_id, title, message, channels) "
+        "VALUES (%s, %s, %s, %s, %s)",
+        (device_id, alert_id, title, message, "In app: saved"))
+    conn.commit()
+    notification_id = cursor.lastrowid
+    cursor.close()
+
+    wants_email = bool(profile and profile["notify_email"] and profile["email"])
+    wants_sms = bool(profile and profile["notify_sms"]
+                     and profile["sms_consent"] and profile["phone"])
+    if wants_email or wants_sms:
+        threading.Thread(
+            target=deliver_outside_channels,
+            args=(notification_id, profile, wants_email, wants_sms, title, message),
+            daemon=True).start()
+    return notification_id
+
+
 # ---------------- alerts ----------------
 
 def check_alerts(conn, device_id, data):
@@ -115,7 +273,7 @@ def check_alerts(conn, device_id, data):
                 (open_alert["id"],))
             open_alert = None
 
-        # out of range and no alert open yet: open one
+        # out of range and no alert open yet: open one and tell the user
         if kind and not open_alert:
             name = SENSOR_NAMES.get(key, key)
             limit_value = limit["min_value"] if kind == "low" else limit["max_value"]
@@ -124,6 +282,11 @@ def check_alerts(conn, device_id, data):
                 "INSERT INTO alerts (device_id, sensor_key, kind, "
                 "reading_value, message) VALUES (%s, %s, %s, %s, %s)",
                 (device_id, key, kind, value, message))
+            alert_id = cursor.lastrowid
+            try:
+                notify(conn, device_id, alert_id, f"{name} alert", message)
+            except mysql.connector.Error:
+                pass   # a message problem must never block sensor data
 
     conn.commit()
 
@@ -270,6 +433,37 @@ def get_history():
     return jsonify([clean_row(row) for row in rows])
 
 
+@app.route("/api/stats/daily")
+def get_daily_stats():
+    device_id = request.args.get("device_id", "hydrosave-01")
+    try:
+        days = max(1, min(int(request.args.get("days", 7)), 60))
+    except ValueError:
+        return jsonify({"error": "days must be a number"}), 400
+
+    conn = get_connection()
+    try:
+        rows = query_all(
+            conn,
+            "SELECT DATE(recorded_at) AS day, COUNT(*) AS readings, "
+            "AVG(water_level_pct) AS water_level_pct, AVG(ph) AS ph, "
+            "AVG(ec) AS ec, AVG(water_temp_c) AS water_temp_c, "
+            "AVG(air_temp_c) AS air_temp_c, AVG(humidity_pct) AS humidity_pct "
+            "FROM readings WHERE device_id = %s "
+            "AND recorded_at >= CURDATE() - INTERVAL %s DAY "
+            "GROUP BY DATE(recorded_at) ORDER BY day DESC",
+            (device_id, days - 1))
+    finally:
+        conn.close()
+
+    for row in rows:
+        row["day"] = row["day"].isoformat()
+        for key in SENSOR_NAMES:
+            if row[key] is not None:
+                row[key] = round(float(row[key]), 2)
+    return jsonify(rows)
+
+
 @app.route("/api/thresholds")
 def get_thresholds():
     device_id = request.args.get("device_id", "hydrosave-01")
@@ -383,6 +577,172 @@ def set_circulation_pump():
     finally:
         conn.close()
     return jsonify({"circulation": "on" if want_on else "off"})
+
+
+# ---------------- profile ----------------
+
+@app.route("/api/countries")
+def get_countries():
+    return jsonify([
+        {"code": code, "dial": phonenumbers.country_code_for_region(code)}
+        for code in sorted(phonenumbers.SUPPORTED_REGIONS)])
+
+
+@app.route("/api/profile")
+def read_profile():
+    conn = get_connection()
+    try:
+        profile = get_profile(conn)
+    finally:
+        conn.close()
+    return jsonify(profile_json(profile))
+
+
+@app.route("/api/profile", methods=["POST"])
+def save_profile():
+    data = request.get_json(silent=True) or {}
+    full_name = " ".join(str(data.get("full_name", "")).split())
+    email = str(data.get("email", "")).strip()
+    phone = str(data.get("phone", "")).strip()
+    country = str(data.get("country", "")).strip().upper()
+    location = " ".join(str(data.get("location", "")).split())
+    crop = " ".join(str(data.get("crop", "")).split())
+
+    def bad(field, message):
+        return jsonify({"error": message, "field": field}), 400
+
+    if full_name and (len(full_name) > 100 or not NAME_PATTERN.fullmatch(full_name)):
+        return bad("full_name", "Enter your name using letters only. Spaces, dots and hyphens are fine.")
+    if country not in phonenumbers.SUPPORTED_REGIONS:
+        return bad("country", "Choose your country from the list.")
+    if email:
+        if len(email) > 150:
+            return bad("email", "That email address is too long.")
+        email, problem = check_email(email)
+        if problem:
+            return bad("email", problem)
+    if phone:
+        phone, problem = check_phone(phone, country)
+        if problem:
+            return bad("phone", problem)
+    if location:
+        problem = check_location(location, country)
+        if problem:
+            return bad("location", problem)
+    if crop and (len(crop) > 60 or not NAME_PATTERN.fullmatch(crop)):
+        return bad("crop", "Enter the crop name using letters only.")
+
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE user_profile SET full_name = %s, email = %s, phone = %s, "
+            "country = %s, location = %s, crop = %s WHERE id = 1",
+            (full_name, email, phone, country, location, crop))
+        # removing an email or phone also switches off the alerts that use it
+        cursor.execute(
+            "UPDATE user_profile SET notify_email = 0 WHERE id = 1 AND email = ''")
+        cursor.execute(
+            "UPDATE user_profile SET notify_sms = 0, sms_consent = 0 "
+            "WHERE id = 1 AND phone = ''")
+        conn.commit()
+        cursor.close()
+    finally:
+        conn.close()
+    return jsonify({"saved": True})
+
+
+@app.route("/api/profile/notifications", methods=["POST"])
+def save_notification_settings():
+    data = request.get_json(silent=True) or {}
+    notify_app = 1 if data.get("notify_app") else 0
+    notify_sms = 1 if data.get("notify_sms") else 0
+    notify_email = 1 if data.get("notify_email") else 0
+    sms_consent = 1 if data.get("sms_consent") else 0
+
+    conn = get_connection()
+    try:
+        profile = get_profile(conn)
+        if notify_sms:
+            if not profile or not profile["phone"]:
+                return jsonify({"error": "Save your phone number first, then turn on SMS alerts"}), 400
+            if not sms_consent:
+                return jsonify({"error": "Tick the consent box to receive SMS alerts"}), 400
+        if notify_email and (not profile or not profile["email"]):
+            return jsonify({"error": "Save your email address first, then turn on email alerts"}), 400
+
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE user_profile SET notify_app = %s, notify_sms = %s, "
+            "notify_email = %s, sms_consent = %s WHERE id = 1",
+            (notify_app, notify_sms, notify_email, sms_consent))
+        conn.commit()
+        cursor.close()
+    finally:
+        conn.close()
+    return jsonify({"saved": True})
+
+
+@app.route("/api/profile/onboarded", methods=["POST"])
+def mark_onboarded():
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE user_profile SET onboarded = 1 WHERE id = 1")
+        conn.commit()
+        cursor.close()
+    finally:
+        conn.close()
+    return jsonify({"done": True})
+
+
+# ---------------- messages (notifications inbox) ----------------
+
+@app.route("/api/notifications")
+def get_notifications():
+    device_id = request.args.get("device_id", "hydrosave-01")
+    try:
+        limit = min(int(request.args.get("limit", 30)), 100)
+    except ValueError:
+        return jsonify({"error": "limit must be a number"}), 400
+
+    conn = get_connection()
+    try:
+        items = query_all(
+            conn, "SELECT id, alert_id, title, message, channels, is_read, "
+                  "created_at FROM notifications WHERE device_id = %s "
+                  "ORDER BY id DESC LIMIT %s", (device_id, limit))
+        counts = query_all(
+            conn, "SELECT COUNT(*) AS unread FROM notifications "
+                  "WHERE device_id = %s AND is_read = 0", (device_id,))
+        latest = query_all(
+            conn, "SELECT COALESCE(MAX(id), 0) AS latest FROM notifications "
+                  "WHERE device_id = %s", (device_id,))
+    finally:
+        conn.close()
+    for item in items:
+        item["is_read"] = bool(item["is_read"])
+    return jsonify({"items": [clean_row(i) for i in items],
+                    "unread": int(counts[0]["unread"]),
+                    "latest_id": int(latest[0]["latest"])})
+
+
+@app.route("/api/notifications/read-all", methods=["POST"])
+def read_all_notifications():
+    data = request.get_json(silent=True) or {}
+    device_id = data.get("device_id", "hydrosave-01")
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE notifications SET is_read = 1 WHERE device_id = %s",
+            (device_id,))
+        conn.commit()
+        cursor.close()
+    finally:
+        conn.close()
+    return jsonify({"done": True})
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000, debug=True)

@@ -3,37 +3,47 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>HydroSave Dashboard</title>
+  <title>HydroSave</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <h1>HydroSave</h1>
-    <p id="status" class="offline">Connecting...</p>
+  <header class="top-bar">
+    <div class="brand">
+      <svg class="brand-leaf" viewBox="0 0 40 36" aria-hidden="true">
+        <path d="M20 34C18 22 8 20 2 10C14 8 22 14 20 34Z" fill="#9BCB5A"/>
+        <path d="M20 34C22 20 30 14 38 4C30 2 20 8 20 34Z" fill="#5DB65B"/>
+      </svg>
+      HydroSave
+    </div>
+    <div class="top-right">
+      <button class="bar-btn" id="bell-btn" aria-label="Notifications">
+        <svg viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
+        <span class="bell-count hidden" id="bell-count">0</span>
+      </button>
+      <button class="profile-btn" id="header-avatar" aria-label="Profile">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-8 8-8s8 3.6 8 8"/></svg>
+      </button>
+    </div>
   </header>
 
-  <nav class="tabs" id="tabs">
-    <button class="tab active" data-tab="live">Live<span id="live-dot" class="dot hidden"></span></button>
-    <button class="tab" data-tab="history">History</button>
-    <button class="tab" data-tab="control">Control</button>
-  </nav>
-
   <main>
-    <!-- TAB 1: live readings and active alerts -->
+    <!-- TAB 1: live -->
     <section id="tab-live" class="tab-panel active">
-
-
-      <section class="cards" id="cards"></section>
-
-      <section class="alerts-section">
-        <h2>Active alerts</h2>
-        <div class="alerts-list" id="active-alerts-list">
-          <p class="no-alerts">Loading...</p>
+      <div class="hero">
+        <div class="hero-text">
+          <h1>Hello, Grower!</h1>
+          <p id="hero-sub">Your hydroponics system is running smoothly.</p>
+          <button class="hero-alert hidden" id="hero-alert">View alerts</button>
+          <span id="status" class="offline">Connecting...</span>
         </div>
-      </section>
+        <img class="hero-plants" src="hero-plants.png" alt="">
+      </div>
+      <div class="live-panel">
+        <div class="metrics" id="cards"></div>
+      </div>
     </section>
 
-    <!-- TAB 2: charts and the full alert history -->
+    <!-- TAB 2: charts, daily averages, alert history -->
     <section id="tab-history" class="tab-panel">
       <section class="charts-section">
         <div class="charts-header">
@@ -45,54 +55,231 @@
             <button data-minutes="1440">24 hours</button>
           </div>
         </div>
+        <p class="range-banner" id="range-banner"></p>
         <div class="charts" id="charts"></div>
       </section>
 
       <section class="alerts-section">
+        <h2>Daily averages</h2>
+        <div class="table-wrap" id="daily-table"><p class="no-alerts">Loading...</p></div>
+      </section>
+
+      <section class="alerts-section">
         <h2>Alert history</h2>
-        <div class="alerts-list" id="history-alerts-list">
-          <p class="no-alerts">Loading...</p>
-        </div>
+        <div class="alerts-list" id="history-alerts-list"><p class="no-alerts">Loading...</p></div>
       </section>
     </section>
 
     <!-- TAB 3: pump control -->
     <section id="tab-control" class="tab-panel">
-      <section class="control-section">
-        <h2>Circulation pump</h2>
-        <div class="pump-card">
-          <div class="pump-top">
-            <div>
-              <div class="label">Status</div>
-              <div class="pump-state off" id="circ-state">--</div>
-            </div>
-            <div>
-              <div class="label">Mode</div>
-              <div class="mode-switch" id="circ-mode">
-                <button data-mode="auto">Auto</button>
-                <button data-mode="manual">Manual</button>
-              </div>
-            </div>
+      <div class="screen-head">
+        <h1>Circulation pump</h1>
+        <p>You can manage your pump here</p>
+        <div class="stat-chips">
+          <div class="chip">
+            <span class="chip-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></span>
+            <div><b id="chip-mode">Auto</b><small>mode</small></div>
           </div>
-          <p class="pump-help" id="circ-help"></p>
-          <div class="manual-buttons hidden" id="circ-manual">
-            <button id="circ-on" class="btn-on">Turn ON</button>
-            <button id="circ-off" class="btn-off">Turn OFF</button>
+          <div class="chip">
+            <span class="chip-icon"><svg viewBox="0 0 24 24"><path d="M13 3L5 14h6l-1 7 8-11h-6z"/></svg></span>
+            <div><b id="chip-power">OFF</b><small>pump status</small></div>
           </div>
-          <p class="control-msg" id="control-msg"></p>
         </div>
-      </section>
+      </div>
 
-      <section class="alerts-section">
-        <h2>Pump log</h2>
-        <div class="alerts-list" id="pump-log">
-          <p class="no-alerts">Loading...</p>
+      <div class="float-card">
+        <div class="pill-row" id="circ-mode">
+          <button data-mode="auto">Auto mode</button>
+          <button data-mode="manual">Manual mode</button>
         </div>
+        <div class="device-row" id="pump-row">
+          <div class="device-icon">
+            <svg viewBox="0 0 48 48" class="pump-icon">
+              <circle cx="24" cy="24" r="16"/>
+              <g class="blades">
+                <line x1="24" y1="11" x2="24" y2="37"/>
+                <line x1="11" y1="24" x2="37" y2="24"/>
+              </g>
+            </svg>
+          </div>
+          <div class="device-name">Circulation pump</div>
+          <div class="device-status"><b id="circ-state" class="off">OFF</b><small>current status</small></div>
+        </div>
+        <p class="pump-help" id="circ-help"></p>
+        <p class="control-msg" id="control-msg"></p>
+      </div>
+
+      <div class="onoff-bar hidden" id="circ-manual">
+        <button id="circ-on" class="on-btn">ON</button>
+        <button id="circ-off" class="off-btn">OFF</button>
+      </div>
+
+      <section class="alerts-section" style="margin-top:20px">
+        <h2>Pump log</h2>
+        <div class="alerts-list" id="pump-log"><p class="no-alerts">Loading...</p></div>
       </section>
+    </section>
+
+    <!-- TAB 4: profile -->
+    <section id="tab-profile" class="tab-panel">
+      <div class="profile-head">
+        <div class="avatar" id="profile-avatar">G</div>
+        <div>
+          <div class="profile-name" id="profile-name">Grower</div>
+          <div class="profile-sub" id="profile-sub">Add your details below</div>
+        </div>
+      </div>
+
+      <details class="panel" open>
+        <summary>My profile</summary>
+        <div class="panel-body">
+          <div class="form-grid">
+            <label>Full name <input type="text" id="pf-name" maxlength="100"></label>
+            <label>Email <input type="email" id="pf-email" maxlength="150" placeholder="name@example.com"></label>
+            <label>Country <select id="pf-country"></select></label>
+            <label>Phone number <input type="tel" id="pf-phone" maxlength="20" placeholder="Number for this country"></label>
+            <label>Location (city or town) <input type="text" id="pf-location" maxlength="100"></label>
+            <label>Crop <input type="text" id="pf-crop" maxlength="60"></label>
+          </div>
+          <button id="pf-save" class="primary-btn">Save profile</button>
+          <p class="control-msg" id="pf-msg"></p>
+          <p class="help-note">Your details are stored only in your own HydroSave database and are used only to send you alerts.</p>
+        </div>
+      </details>
+
+      <details class="panel" id="panel-notify">
+        <summary>Notifications</summary>
+        <div class="panel-body">
+          <p class="help-note">Choose how HydroSave tells you when a sensor goes out of range.</p>
+
+          <div class="setting-row">
+            <div>
+              <b>App notifications</b>
+              <div class="help-note" id="push-help"></div>
+            </div>
+            <button id="push-btn" class="small-btn">Allow</button>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <b>SMS alerts</b>
+              <div class="help-note">Sent to the phone number in your profile.</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="sw-sms"><span></span></label>
+          </div>
+          <label class="consent">
+            <input type="checkbox" id="sms-consent">
+            I agree to receive SMS alerts on my saved number. My operator's message charges may apply.
+          </label>
+
+          <div class="setting-row">
+            <div>
+              <b>Email alerts</b>
+              <div class="help-note">Sent to the email address in your profile.</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="sw-email"><span></span></label>
+          </div>
+
+          <button id="notify-save" class="primary-btn">Save notification settings</button>
+          <p class="control-msg" id="notify-msg"></p>
+        </div>
+      </details>
+
+      <details class="panel">
+        <summary>Help and support</summary>
+        <div class="panel-body">
+          <h3 class="sub-title">What do the colours mean?</h3>
+          <p class="help-note">Green means the value is inside its ideal range. Red means it is too low or too high and an alert has opened.</p>
+          <h3 class="sub-title">When does the pump run?</h3>
+          <p class="help-note">In Auto mode the circulation pump turns ON when the water level falls below 30% and turns OFF when it reaches 90%. In Manual mode you control it yourself, but it still stops when the tank is full.</p>
+          <h3 class="sub-title">Where are my alert messages?</h3>
+          <p class="help-note">Tap the bell at the top of the screen.</p>
+          <h3 class="sub-title">Why did I not get an SMS or email?</h3>
+          <p class="help-note">Check that the number or address is saved, that the alert type is switched on, and that the SMS consent box is ticked. Email needs the mail account to be set up on the server. SMS needs an SMS service to be connected.</p>
+          <h3 class="sub-title">Contact</h3>
+          <p class="help-note">Add your team or guide's contact details here.</p>
+        </div>
+      </details>
+
+      <details class="panel">
+        <summary>About</summary>
+        <div class="panel-body">
+          <p class="help-note"><b>HydroSave 1.0</b> (prototype)<br>Smart hydroponic water and nutrient monitoring.<br>Device: hydrosave-01</p>
+        </div>
+      </details>
     </section>
   </main>
 
+  <nav class="navbar" id="tabs">
+    <button class="nav-item active" data-tab="live">
+      <svg viewBox="0 0 24 24"><path d="M3 11.5L12 4l9 7.5"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg>
+      <span class="nav-label">Live</span><span id="live-dot" class="nav-dot hidden"></span>
+    </button>
+    <button class="nav-item" data-tab="history">
+      <svg viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>
+      <span class="nav-label">History</span>
+    </button>
+    <button class="nav-item" data-tab="control">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      <span class="nav-label">Control</span>
+    </button>
+    <button class="nav-item" data-tab="profile">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-8 8-8s8 3.6 8 8"/></svg>
+      <span class="nav-label">Profile</span>
+    </button>
+  </nav>
+
+  <!-- messages panel (opens from the bell) -->
+  <div class="backdrop" id="sheet-backdrop"></div>
+  <aside class="sheet" id="notif-sheet">
+    <div class="sheet-head">
+      <h2>Notifications</h2>
+      <button class="link-btn" id="sheet-close">Close</button>
+    </div>
+    <div class="sheet-body">
+      <div class="alerts-list" id="notif-list"><p class="no-alerts">Loading...</p></div>
+      <button id="notif-readall" class="small-btn" style="margin-top:12px">Mark all as read</button>
+    </div>
+  </aside>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <!-- first-time welcome tour (shown once) -->
+  <div class="onboard hidden" id="onboard">
+    <div class="ob-card">
+      <div class="ob-step" id="ob-step-1">
+        <svg viewBox="0 0 24 24" class="ob-logo"><path d="M5 19c0-8 5-14 15-14 0 10-6 15-14 15"/><path d="M5 19c3-5 6-8 11-11"/></svg>
+        <h1>Welcome to HydroSave</h1>
+        <p>Watch over your hydroponic spinach farm, control the pump, and get alerted the moment something needs attention.</p>
+        <button class="primary-btn" id="ob-next-1">Get started</button>
+      </div>
+
+      <div class="ob-step hidden" id="ob-step-2">
+        <h1>Stay ahead of problems</h1>
+        <p>When a sensor goes out of range, HydroSave sends you an alert like this one:</p>
+        <div class="demo-alert">
+          <b>Demo alert</b>
+          <span>Water level too low: 24 (limit 30)</span>
+        </div>
+        <button class="primary-btn" id="ob-demo">Allow notifications and show a demo</button>
+        <button class="link-btn dark" id="ob-skip-2">Maybe later</button>
+      </div>
+
+      <div class="ob-step hidden" id="ob-step-3">
+        <h1>You are all set</h1>
+        <p>You can also receive SMS and email alerts. Add your phone number and email in your profile.</p>
+        <button class="primary-btn" id="ob-profile">Set up SMS and email</button>
+        <button class="small-btn" id="ob-done">Go to the dashboard</button>
+      </div>
+
+      <div class="ob-dots">
+        <span class="ob-dot active"></span><span class="ob-dot"></span><span class="ob-dot"></span>
+      </div>
+    </div>
+  </div>
+
   <script src="chart.umd.min.js"></script>
+  <script src="chartjs-adapter-date-fns.bundle.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
