@@ -232,12 +232,16 @@ const IST_DAY_LABEL_FMT = new Intl.DateTimeFormat("en-GB", {
   timeZone: IST_TIMEZONE, weekday: "short", day: "2-digit", month: "short"
 });
 
-// How each time range draws its IST time axis and detects missing-data gaps
+// How each time range draws its IST time axis and detects missing-data gaps:
+// - 15 min:   5:00 PM, 5:15 PM, 5:30 PM, 5:45 PM, 6:00 PM (15-min steps across 1h IST slot)
+// - 1 hour:   1 PM, 2 PM, 3 PM, 4 PM (1-hour steps across 3h IST slot)
+// - 6 hours:  6 PM, 12 AM / 20 Dec, 6 AM, 12 PM (6-hour steps across 18h IST slot)
+// - 24 hours: direct dates (e.g. 19 Dec, 20 Dec)
 const RANGE_CONFIG = {
-  15:   { unit: "minute", stepMinutes: 5,    maxTicks: 6, gapMinMs: 2 * 60000,  gapMaxMs: 3 * 60000,  name: "Last 15 minutes" },
-  60:   { unit: "hour",   stepMinutes: 60,   maxTicks: 5, gapMinMs: 5 * 60000,  gapMaxMs: 15 * 60000, name: "Last hour" },
-  360:  { unit: "hour",   stepMinutes: 60,   maxTicks: 7, gapMinMs: 15 * 60000, gapMaxMs: 30 * 60000, name: "Last 6 hours" },
-  1440: { unit: "day",    stepMinutes: 1440, maxTicks: 4, gapMinMs: 25 * 60000, gapMaxMs: 45 * 60000, name: "Last 24 hours" }
+  15:   { unit: "minute", stepMinutes: 15,   axisSpanMinutes: 60,   maxTicks: 6, gapMinMs: 2 * 60000,  gapMaxMs: 3 * 60000,  name: "Last 15 minutes" },
+  60:   { unit: "hour",   stepMinutes: 60,   axisSpanMinutes: 180,  maxTicks: 5, gapMinMs: 5 * 60000,  gapMaxMs: 15 * 60000, name: "Last hour" },
+  360:  { unit: "hour",   stepMinutes: 360,  axisSpanMinutes: 1080, maxTicks: 5, gapMinMs: 15 * 60000, gapMaxMs: 30 * 60000, name: "Last 6 hours" },
+  1440: { unit: "day",    stepMinutes: 1440, axisSpanMinutes: 1440, maxTicks: 4, gapMinMs: 25 * 60000, gapMaxMs: 45 * 60000, name: "Last 24 hours" }
 };
 
 const LINE_COLOURS = ["#1F6B45", "#D68A2E"];
@@ -318,8 +322,9 @@ function buildIstTicks(scale) {
 }
 
 // Tick text in 12-hour IST on every chart:
-// - 15 min: 5:25 PM, 5:30 PM, 5:35 PM (with date on midnight/date change)
-// - 1 hour & 6 hours: 1 PM, 2 PM, 3 PM (with date on midnight/date change)
+// - 15 min:   5:00 PM, 5:15 PM, 5:30 PM, 5:45 PM, 6:00 PM (with date on midnight/date change)
+// - 1 hour:   1 PM, 2 PM, 3 PM, 4 PM (with date on midnight/date change)
+// - 6 hours:  6 PM, 12 AM / 20 Dec, 6 AM, 12 PM (with date on midnight/date change)
 // - 24 hours: direct dates (e.g. 19 Dec, 20 Dec)
 function makeTickLabel() {
   return function (label, index, ticks) {
@@ -515,13 +520,18 @@ async function refreshCharts() {
     const gapThresholdMs = computeGapThresholdMs(rows, requestedMinutes);
     rangeBannerEl.textContent = range.name + ": " + bannerTime(startTime) + "  to  " + bannerTime(endTime) + " IST";
 
-    const HOUR_MS = 60 * 60000;
-    const axisMin = requestedMinutes === 60
-      ? Math.floor((startTime + IST_OFFSET_MS) / HOUR_MS) * HOUR_MS - IST_OFFSET_MS
-      : startTime;
-    const axisMax = requestedMinutes === 60
-      ? Math.ceil((endTime + IST_OFFSET_MS) / HOUR_MS) * HOUR_MS - IST_OFFSET_MS
-      : endTime;
+    let axisMin = startTime;
+    let axisMax = endTime;
+    if (requestedMinutes !== 1440) {
+      const stepMs = range.stepMinutes * 60000;
+      const spanMs = range.axisSpanMinutes * 60000;
+      const alignMs = requestedMinutes === 15 ? spanMs : stepMs;
+      axisMax = Math.ceil((endTime + IST_OFFSET_MS) / alignMs) * alignMs - IST_OFFSET_MS;
+      axisMin = axisMax - spanMs;
+      if (axisMin > startTime) {
+        axisMin -= stepMs;
+      }
+    }
 
     CHARTS.forEach(function (cfg) {
       const item = chartObjects[cfg.id];
