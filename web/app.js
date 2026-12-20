@@ -753,49 +753,547 @@ setInterval(function () {
 // ================= PROFILE TAB =================
 
 const pfFields = {
-  full_name: "pf-name", email: "pf-email", country: "pf-country",
-  phone: "pf-phone", location: "pf-location", crop: "pf-crop"
+  full_name: "pf-name",
+  username: "pf-username",
+  email: "pf-email",
+  country: "pf-country",
+  phone: "pf-phone",
+  state: "pf-state",
+  city: "pf-city",
+  crop: "pf-crop",
 };
 const pfMsgEl = document.getElementById("pf-msg");
 const pfSaveBtn = document.getElementById("pf-save");
+const pfEmailBadge = document.getElementById("pf-email-badge");
+const pfEmailSuggest = document.getElementById("pf-email-suggest");
+const pfEmailVerifyBtn = document.getElementById("pf-email-verify");
+const pfDialPrefix = document.getElementById("pf-dial-prefix");
+const pfCountrySearch = document.getElementById("pf-country-search");
+const pfCountryList = document.getElementById("pf-country-list");
+const pfCountrySelect = document.getElementById("pf-country");
+const pfStateSearch = document.getElementById("pf-state-search");
+const pfStateList = document.getElementById("pf-state-list");
+const pfStateInput = document.getElementById("pf-state");
+const pfPhoneInput = document.getElementById("pf-phone");
+const pfCityInput = document.getElementById("pf-city");
+const pfNameInput = document.getElementById("pf-name");
+const pfUsernameInput = document.getElementById("pf-username");
+const pfEmailInput = document.getElementById("pf-email");
+const pfCropInput = document.getElementById("pf-crop");
+
 const notifyMsgEl = document.getElementById("notify-msg");
 const swSms = document.getElementById("sw-sms");
 const swEmail = document.getElementById("sw-email");
 const smsConsent = document.getElementById("sms-consent");
 const pushBtn = document.getElementById("push-btn");
 const pushHelpEl = document.getElementById("push-help");
+
 let profileData = null;
+let csrfToken = "";
 let notifyEdited = false;   // true while the switches hold changes not saved yet
+let countriesData = [];
+let statesData = [];
+let suggestedEmailValue = "";
+let isSavingProfile = false;
+
+const pfState = {
+  invalid: {},
+  pending: {},
+  timers: {},
+  reqIds: { username: 0, email: 0, phone: 0 },
+};
+
+const PF_DANGEROUS_RE = /[<>`]|javascript:|vbscript:|on\w+\s*=/i;
+const PF_USERNAME_RE = /^[A-Za-z0-9._]{3,30}$/;
+const PF_EMAIL_BASIC_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/;
+const PF_EMAIL_TYPO_MAP = {
+  "gmsl.com": "gmail.com",
+  "gmial.com": "gmail.com",
+  "gamil.com": "gmail.com",
+  "gmai.com": "gmail.com",
+  "gmal.com": "gmail.com",
+  "gmaill.com": "gmail.com",
+  "gnail.com": "gmail.com",
+  "gmail.con": "gmail.com",
+  "gmail.co": "gmail.com",
+  "gmail.cm": "gmail.com",
+  "iclod.com": "icloud.com",
+  "icoud.com": "icloud.com",
+  "icloud.con": "icloud.com",
+  "outlok.com": "outlook.com",
+  "outllok.com": "outlook.com",
+  "outlook.con": "outlook.com",
+  "yaho.com": "yahoo.com",
+  "yahho.com": "yahoo.com",
+  "yahoo.con": "yahoo.com",
+  "hotmial.com": "hotmail.com",
+  "hotmail.con": "hotmail.com",
+};
 
 function setMessage(el, text, isError) {
   el.textContent = text;
   el.className = "control-msg" + (isError ? " error" : "");
 }
 
+function profileHeaders() {
+  const headers = { "Content-Type": "application/json" };
+  if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
+  return headers;
+}
+
+function setFieldFeedback(field, message, kind) {
+  const msgEl = document.getElementById("err-" + field);
+  const inputId = field === "country" ? "pf-country-search"
+                : field === "state" ? "pf-state-search"
+                : pfFields[field];
+  const inputEl = inputId ? document.getElementById(inputId) : null;
+
+  if (msgEl) {
+    msgEl.textContent = message || "";
+    msgEl.className = "field-msg" + (kind ? " " + kind : "");
+  }
+  if (inputEl) {
+    inputEl.classList.toggle("invalid", kind === "error");
+    inputEl.classList.toggle("valid", kind === "ok");
+  }
+  pfState.invalid[field] = (kind === "error");
+  updateSaveButtonState();
+}
+
+function updateSaveButtonState() {
+  const hasInvalid = Object.keys(pfState.invalid).some(function (k) { return pfState.invalid[k]; });
+  const hasPending = Object.keys(pfState.pending).some(function (k) { return pfState.pending[k]; });
+  pfSaveBtn.disabled = isSavingProfile || hasInvalid || hasPending;
+}
+
+function clearEmailSuggestion() {
+  suggestedEmailValue = "";
+  pfEmailSuggest.textContent = "";
+  pfEmailSuggest.classList.add("hidden");
+}
+
+function showEmailSuggestion(suggestedDomain, suggestedEmail) {
+  suggestedEmailValue = suggestedEmail || "";
+  pfEmailSuggest.textContent = "Did you mean " + suggestedDomain + "? Click to use " + suggestedEmail;
+  pfEmailSuggest.classList.remove("hidden");
+}
+
+function stripLeadingDialCode(phone, dial) {
+  const trimmed = String(phone || "").trim();
+  if (!trimmed || !dial) return trimmed;
+  const prefix = "+" + dial;
+  if (trimmed.indexOf(prefix) === 0) {
+    return trimmed.slice(prefix.length).trim();
+  }
+  return trimmed;
+}
+
+function getSelectedCountryObj() {
+  const code = (pfCountrySelect.value || "IN").toUpperCase();
+  return countriesData.find(function (c) { return c.code === code; }) || null;
+}
+
+function updateDialPrefixUI(code) {
+  const item = countriesData.find(function (c) { return c.code === code; });
+  const dial = item ? item.dial : "91";
+  pfDialPrefix.textContent = "+" + dial;
+}
+
+function renderComboList(listEl, items, onPick, emptyText) {
+  listEl.textContent = "";
+  if (!items.length) {
+    const empty = document.createElement("li");
+    empty.className = "combo-empty";
+    empty.textContent = emptyText;
+    listEl.appendChild(empty);
+    return;
+  }
+  items.slice(0, 60).forEach(function (item) {
+    const li = document.createElement("li");
+    li.className = "combo-item";
+    li.setAttribute("role", "option");
+    li.textContent = item.label;
+    li.addEventListener("mousedown", function (e) {
+      e.preventDefault();
+      onPick(item);
+    });
+    listEl.appendChild(li);
+  });
+}
+
+function openCountryDropdown(filterText) {
+  const q = String(filterText || "").trim().toLowerCase();
+  const filtered = countriesData.filter(function (c) {
+    if (!q) return true;
+    return c.name.toLowerCase().indexOf(q) !== -1 ||
+           c.code.toLowerCase().indexOf(q) !== -1 ||
+           ("+" + c.dial).indexOf(q) !== -1;
+  }).map(function (c) {
+    return { code: c.code, name: c.name, dial: c.dial, label: c.name + " (+" + c.dial + ")" };
+  });
+  renderComboList(pfCountryList, filtered, function (picked) {
+    selectCountry(picked.code, true);
+  }, "No matching countries");
+  pfCountryList.classList.remove("hidden");
+  pfCountrySearch.setAttribute("aria-expanded", "true");
+}
+
+function closeCountryDropdown() {
+  pfCountryList.classList.add("hidden");
+  pfCountrySearch.setAttribute("aria-expanded", "false");
+  const current = getSelectedCountryObj();
+  if (current) pfCountrySearch.value = current.name + " (+" + current.dial + ")";
+}
+
+function openStateDropdown(filterText) {
+  const q = String(filterText || "").trim().toLowerCase();
+  const filtered = statesData.filter(function (s) {
+    return !q || s.name.toLowerCase().indexOf(q) !== -1 || s.code.toLowerCase().indexOf(q) !== -1;
+  }).map(function (s) {
+    return { code: s.code, name: s.name, label: s.name };
+  });
+  const emptyText = statesData.length === 0
+    ? "No predefined regions for this country"
+    : "No matching states";
+  renderComboList(pfStateList, filtered, function (picked) {
+    const changed = pfStateInput.value !== picked.name;
+    pfStateInput.value = picked.name;
+    pfStateSearch.value = picked.name;
+    pfStateList.classList.add("hidden");
+    pfStateSearch.setAttribute("aria-expanded", "false");
+    setFieldFeedback("state", "", "");
+    if (changed) {
+      pfCityInput.value = "";
+      setFieldFeedback("city", "", "");
+    }
+  }, emptyText);
+  pfStateList.classList.remove("hidden");
+  pfStateSearch.setAttribute("aria-expanded", "true");
+}
+
+function closeStateDropdown() {
+  pfStateList.classList.add("hidden");
+  pfStateSearch.setAttribute("aria-expanded", "false");
+}
+
+async function loadStatesForCountry(countryCode, presetState) {
+  statesData = [];
+  pfStateSearch.placeholder = "Loading states...";
+  try {
+    const response = await fetch("/api/states?country=" + encodeURIComponent(countryCode));
+    if (response.ok) {
+      const list = await response.json();
+      statesData = Array.isArray(list) ? list : [];
+    }
+  } catch (error) {
+    statesData = [];
+  }
+  pfStateSearch.placeholder = statesData.length > 0
+    ? "Search state / province..."
+    : "Enter state / region (optional)";
+
+  if (presetState) {
+    pfStateInput.value = presetState;
+    pfStateSearch.value = presetState;
+  } else {
+    pfStateInput.value = "";
+    pfStateSearch.value = "";
+  }
+}
+
+async function selectCountry(code, userInitiated) {
+  const upper = String(code || "IN").toUpperCase();
+  const prevCode = pfCountrySelect.value;
+  pfCountrySelect.value = upper;
+  const item = countriesData.find(function (c) { return c.code === upper; });
+  if (item) {
+    pfCountrySearch.value = item.name + " (+" + item.dial + ")";
+    pfDialPrefix.textContent = "+" + item.dial;
+  } else {
+    updateDialPrefixUI(upper);
+  }
+  pfCountryList.classList.add("hidden");
+  pfCountrySearch.setAttribute("aria-expanded", "false");
+  setFieldFeedback("country", "", "");
+
+  if (userInitiated && prevCode !== upper) {
+    pfStateInput.value = "";
+    pfStateSearch.value = "";
+    pfCityInput.value = "";
+    setFieldFeedback("state", "", "");
+    setFieldFeedback("city", "", "");
+    await loadStatesForCountry(upper, "");
+    if (pfPhoneInput.value.trim()) {
+      schedulePhoneValidation(true);
+    }
+  }
+}
+
+// ---------- Client-side + debounced backend validators ----------
+
+function validateFullNameLocal() {
+  const raw = pfNameInput.value;
+  if (raw === "") { setFieldFeedback("full_name", "", ""); return true; }
+  if (raw.trim() === "") { setFieldFeedback("full_name", "Name cannot contain only spaces.", "error"); return false; }
+  const clean = raw.trim().replace(/\s+/g, " ");
+  if (PF_DANGEROUS_RE.test(clean)) {
+    setFieldFeedback("full_name", "Name cannot contain HTML tags or scripts.", "error");
+    return false;
+  }
+  if (clean.length < 2) {
+    setFieldFeedback("full_name", "Full name must be at least 2 characters.", "error");
+    return false;
+  }
+  if (clean.length > 100) {
+    setFieldFeedback("full_name", "Full name must be 100 characters or fewer.", "error");
+    return false;
+  }
+  if (/[0-9]/.test(clean) || !/^[\p{L}\p{M} .'\u2019-]+$/u.test(clean)) {
+    setFieldFeedback("full_name", "Name cannot contain numbers or unsupported characters.", "error");
+    return false;
+  }
+  if ((clean.match(/\p{L}/gu) || []).length < 2) {
+    setFieldFeedback("full_name", "Full name must contain at least 2 letters.", "error");
+    return false;
+  }
+  setFieldFeedback("full_name", "", "ok");
+  return true;
+}
+
+function scheduleUsernameCheck() {
+  clearTimeout(pfState.timers.username);
+  const raw = pfUsernameInput.value.trim();
+  if (!raw) {
+    pfState.pending.username = false;
+    setFieldFeedback("username", "", "");
+    return;
+  }
+  if (PF_DANGEROUS_RE.test(raw)) {
+    pfState.pending.username = false;
+    setFieldFeedback("username", "Username cannot contain HTML tags or scripts.", "error");
+    return;
+  }
+  if (/\s/.test(raw)) {
+    pfState.pending.username = false;
+    setFieldFeedback("username", "Username cannot contain spaces.", "error");
+    return;
+  }
+  if (raw.length < 3 || raw.length > 30) {
+    pfState.pending.username = false;
+    setFieldFeedback("username", "Username must be between 3 and 30 characters.", "error");
+    return;
+  }
+  if (!PF_USERNAME_RE.test(raw) || !/[A-Za-z0-9]/.test(raw) || raw.startsWith(".") || raw.endsWith(".") || raw.indexOf("..") !== -1) {
+    pfState.pending.username = false;
+    setFieldFeedback("username", "Use letters, numbers, underscores, or single periods (no leading/trailing period).", "error");
+    return;
+  }
+
+  pfState.pending.username = true;
+  setFieldFeedback("username", "Checking availability...", "loading");
+  const reqId = ++pfState.reqIds.username;
+  pfState.timers.username = setTimeout(async function () {
+    try {
+      const response = await fetch("/api/profile/check-username?username=" + encodeURIComponent(raw));
+      const data = await response.json();
+      if (reqId !== pfState.reqIds.username) return;
+      pfState.pending.username = false;
+      if (data.valid && data.available) {
+        setFieldFeedback("username", "Username is available.", "ok");
+      } else {
+        setFieldFeedback("username", data.error || "This username is already taken.", "error");
+      }
+    } catch (error) {
+      if (reqId !== pfState.reqIds.username) return;
+      pfState.pending.username = false;
+      setFieldFeedback("username", "Could not verify username availability.", "error");
+    }
+  }, 350);
+}
+
+function scheduleEmailCheck() {
+  clearTimeout(pfState.timers.email);
+  clearEmailSuggestion();
+  const raw = pfEmailInput.value.trim();
+  if (!raw) {
+    pfState.pending.email = false;
+    setFieldFeedback("email", "", "");
+    return;
+  }
+  if (PF_DANGEROUS_RE.test(raw) || /\s/.test(raw) || !PF_EMAIL_BASIC_RE.test(raw) || raw.indexOf("..") !== -1) {
+    pfState.pending.email = false;
+    setFieldFeedback("email", "Please enter a valid email address.", "error");
+    return;
+  }
+  const domain = raw.split("@")[1].toLowerCase();
+  if (PF_EMAIL_TYPO_MAP[domain]) {
+    const local = raw.split("@")[0];
+    const suggestedDomain = PF_EMAIL_TYPO_MAP[domain];
+    pfState.pending.email = false;
+    setFieldFeedback("email", "Did you mean " + suggestedDomain + "?", "error");
+    showEmailSuggestion(suggestedDomain, local + "@" + suggestedDomain);
+    return;
+  }
+
+  pfState.pending.email = true;
+  setFieldFeedback("email", "Checking email address...", "loading");
+  const reqId = ++pfState.reqIds.email;
+  pfState.timers.email = setTimeout(async function () {
+    try {
+      const response = await fetch("/api/profile/check-email?email=" + encodeURIComponent(raw));
+      const data = await response.json();
+      if (reqId !== pfState.reqIds.email) return;
+      pfState.pending.email = false;
+      if (data.suggested_domain) {
+        setFieldFeedback("email", data.suggestion || ("Did you mean " + data.suggested_domain + "?"), "error");
+        showEmailSuggestion(data.suggested_domain, data.suggested_email);
+      } else if (data.valid && data.available) {
+        const verifiedSame = profileData && profileData.email_verified &&
+                             profileData.email.toLowerCase() === raw.toLowerCase();
+        setFieldFeedback(
+          "email",
+          verifiedSame ? "Verified email address." : "Format looks valid. Verification email required after saving.",
+          "ok"
+        );
+      } else {
+        setFieldFeedback("email", data.error || "Please enter a valid email address.", "error");
+      }
+    } catch (error) {
+      if (reqId !== pfState.reqIds.email) return;
+      pfState.pending.email = false;
+      setFieldFeedback("email", "Could not validate email right now.", "error");
+    }
+  }, 450);
+}
+
+function schedulePhoneValidation(immediate) {
+  clearTimeout(pfState.timers.phone);
+  const raw = pfPhoneInput.value.trim();
+  if (!raw) {
+    pfState.pending.phone = false;
+    setFieldFeedback("phone", "", "");
+    return;
+  }
+  if (PF_DANGEROUS_RE.test(raw)) {
+    pfState.pending.phone = false;
+    setFieldFeedback("phone", "This phone number is invalid for the selected country.", "error");
+    return;
+  }
+  const country = pfCountrySelect.value || "IN";
+  const dial = (getSelectedCountryObj() || { dial: "91" }).dial;
+  const fullNumber = raw.startsWith("+") ? raw : ("+" + dial + raw);
+
+  pfState.pending.phone = true;
+  setFieldFeedback("phone", "Validating number...", "loading");
+  const reqId = ++pfState.reqIds.phone;
+  const run = async function () {
+    try {
+      const response = await fetch(
+        "/api/profile/validate-phone?country=" + encodeURIComponent(country) +
+        "&phone=" + encodeURIComponent(fullNumber)
+      );
+      const data = await response.json();
+      if (reqId !== pfState.reqIds.phone) return;
+      pfState.pending.phone = false;
+      if (data.valid) {
+        setFieldFeedback("phone", "Valid (" + data.e164 + ")", "ok");
+      } else {
+        setFieldFeedback("phone", data.error || "This phone number is invalid for the selected country.", "error");
+      }
+    } catch (error) {
+      if (reqId !== pfState.reqIds.phone) return;
+      pfState.pending.phone = false;
+      setFieldFeedback("phone", "Could not validate phone number.", "error");
+    }
+  };
+  if (immediate) run();
+  else pfState.timers.phone = setTimeout(run, 300);
+}
+
+function validateStateLocal() {
+  const typed = pfStateSearch.value.trim();
+  if (!typed) {
+    pfStateInput.value = "";
+    setFieldFeedback("state", "", "");
+    return true;
+  }
+  if (PF_DANGEROUS_RE.test(typed)) {
+    setFieldFeedback("state", "Please select a valid state.", "error");
+    return false;
+  }
+  if (statesData.length > 0) {
+    const match = statesData.find(function (s) {
+      return s.name.toLowerCase() === typed.toLowerCase() || s.code.toLowerCase() === typed.toLowerCase();
+    });
+    if (!match) {
+      setFieldFeedback("state", "Please select a valid state for the selected country.", "error");
+      return false;
+    }
+    pfStateInput.value = match.name;
+  } else {
+    pfStateInput.value = typed;
+  }
+  setFieldFeedback("state", "", "ok");
+  return true;
+}
+
+function validateCityLocal() {
+  const raw = pfCityInput.value.trim();
+  if (!raw) { setFieldFeedback("city", "", ""); return true; }
+  if (PF_DANGEROUS_RE.test(raw)) {
+    setFieldFeedback("city", "City cannot contain HTML tags or scripts.", "error");
+    return false;
+  }
+  if (raw.length > 100 || (raw.match(/\p{L}/gu) || []).length < 2 || !/^[\p{L}][\p{L}\p{M} .,'()-]*$/u.test(raw)) {
+    setFieldFeedback("city", "Enter a valid city name, for example Pune or Pimpri-Chinchwad.", "error");
+    return false;
+  }
+  setFieldFeedback("city", "", "ok");
+  return true;
+}
+
+function validateCropLocal() {
+  const raw = pfCropInput.value.trim();
+  if (!raw) { setFieldFeedback("crop", "", ""); return true; }
+  if (PF_DANGEROUS_RE.test(raw)) {
+    setFieldFeedback("crop", "Crop name cannot contain HTML tags or scripts.", "error");
+    return false;
+  }
+  if (raw.length > 60 || !/^[\p{L}\p{M} .'-]+$/u.test(raw)) {
+    setFieldFeedback("crop", "Enter the crop name using letters only.", "error");
+    return false;
+  }
+  setFieldFeedback("crop", "", "ok");
+  return true;
+}
+
 function canNotify() {
   return window.isSecureContext && typeof Notification !== "undefined";
 }
 
-// Fill the country list; names come from the browser, codes from the server
+// Fill the searchable country list from the backend (ISO 3166-1 + dialing codes)
 async function loadCountries() {
-  const select = document.getElementById("pf-country");
   try {
     const response = await fetch("/api/countries");
     const list = await response.json();
-    let names = null;
-    try { names = new Intl.DisplayNames(["en"], { type: "region" }); } catch (e) { names = null; }
-    const items = list.map(function (c) {
-      let name = c.code;
-      try { if (names) name = names.of(c.code) || c.code; } catch (e) { name = c.code; }
-      return { code: c.code, label: name + " (+" + c.dial + ")" };
-    });
-    items.sort(function (a, b) { return a.label.localeCompare(b.label); });
-    select.innerHTML = items.map(function (i) {
-      return '<option value="' + i.code + '">' + escapeHtml(i.label) + '</option>';
-    }).join("");
+    countriesData = Array.isArray(list) ? list : [];
   } catch (error) {
-    select.innerHTML = '<option value="IN">India (+91)</option>';
+    countriesData = [{ code: "IN", name: "India", dial: "91" }];
   }
+  pfCountrySelect.textContent = "";
+  countriesData.forEach(function (c) {
+    const opt = document.createElement("option");
+    opt.value = c.code;
+    opt.textContent = c.name + " (+" + c.dial + ")";
+    pfCountrySelect.appendChild(opt);
+  });
+  if (!pfCountrySelect.value) pfCountrySelect.value = "IN";
+  const current = getSelectedCountryObj();
+  if (current) {
+    pfCountrySearch.value = current.name + " (+" + current.dial + ")";
+    pfDialPrefix.textContent = "+" + current.dial;
+  }
+  await loadStatesForCountry(pfCountrySelect.value || "IN", profileData ? profileData.state : "");
 }
 
 // Show whether notifications are possible, allowed or blocked
@@ -821,18 +1319,59 @@ function updatePushUi() {
   }
 }
 
-function drawProfile(fillForm) {
+function updateEmailVerificationUi(p) {
+  const hasEmail = Boolean(p.email || p.email_pending);
+  if (!hasEmail) {
+    pfEmailBadge.classList.add("hidden");
+    pfEmailVerifyBtn.classList.add("hidden");
+    return;
+  }
+  pfEmailBadge.classList.remove("hidden");
+  if (p.email_verified && !p.email_pending) {
+    pfEmailBadge.textContent = "Verified";
+    pfEmailBadge.className = "verify-badge verified";
+    pfEmailVerifyBtn.classList.add("hidden");
+  } else if (p.email_pending) {
+    pfEmailBadge.textContent = "Pending verification";
+    pfEmailBadge.className = "verify-badge pending";
+    pfEmailVerifyBtn.classList.remove("hidden");
+  } else {
+    pfEmailBadge.textContent = "Unverified";
+    pfEmailBadge.className = "verify-badge";
+    pfEmailVerifyBtn.classList.remove("hidden");
+  }
+}
+
+async function drawProfile(fillForm) {
   const p = profileData;
   const shownName = p.full_name || "Grower";
   document.getElementById("profile-name").textContent = shownName;
   document.getElementById("profile-avatar").textContent = shownName.charAt(0).toUpperCase();
-  document.getElementById("profile-sub").textContent = p.email || p.phone || "Add your details below";
+  document.getElementById("profile-sub").textContent = p.username
+    ? ("@" + p.username + (p.email ? " · " + p.email : ""))
+    : (p.email || p.phone || "Add your details below");
 
   if (fillForm) {
-    Object.keys(pfFields).forEach(function (key) {
-      document.getElementById(pfFields[key]).value = p[key];
-    });
+    pfNameInput.value = p.full_name || "";
+    pfUsernameInput.value = p.username || "";
+    pfEmailInput.value = p.email || "";
+    pfCropInput.value = p.crop || "";
+    pfCityInput.value = p.city || p.location || "";
+    const countryCode = (p.country || "IN").toUpperCase();
+    pfCountrySelect.value = countryCode;
+    const countryObj = getSelectedCountryObj();
+    if (countryObj) {
+      pfCountrySearch.value = countryObj.name + " (+" + countryObj.dial + ")";
+      pfDialPrefix.textContent = "+" + countryObj.dial;
+      pfPhoneInput.value = stripLeadingDialCode(p.phone || "", countryObj.dial);
+    } else {
+      pfPhoneInput.value = p.phone || "";
+    }
+    await loadStatesForCountry(countryCode, p.state || "");
+    clearEmailSuggestion();
+    Object.keys(pfFields).forEach(function (k) { setFieldFeedback(k, "", ""); });
   }
+  updateEmailVerificationUi(p);
   if (!notifyEdited) {
     swSms.checked = p.notify_sms;
     swEmail.checked = p.notify_email;
@@ -845,50 +1384,137 @@ function drawProfile(fillForm) {
 async function loadProfile(fillForm) {
   try {
     const response = await fetch("/api/profile");
-    profileData = await response.json();
-    drawProfile(fillForm);
+    const data = await response.json();
+    if (data && data.csrf_token) csrfToken = data.csrf_token;
+    profileData = data;
+    await drawProfile(fillForm);
   } catch (error) {
     setMessage(pfMsgEl, "Could not load your profile.", true);
   }
 }
 
-function clearInvalid() {
-  Object.keys(pfFields).forEach(function (key) {
-    document.getElementById(pfFields[key]).classList.remove("invalid");
-  });
-}
-Object.keys(pfFields).forEach(function (key) {
-  document.getElementById(pfFields[key]).addEventListener("input", clearInvalid);
+// ---------- Profile field event bindings ----------
+
+pfNameInput.addEventListener("input", validateFullNameLocal);
+pfUsernameInput.addEventListener("input", scheduleUsernameCheck);
+pfEmailInput.addEventListener("input", scheduleEmailCheck);
+pfPhoneInput.addEventListener("input", function () { schedulePhoneValidation(false); });
+pfCityInput.addEventListener("input", validateCityLocal);
+pfCropInput.addEventListener("input", validateCropLocal);
+
+pfEmailSuggest.addEventListener("click", function () {
+  if (!suggestedEmailValue) return;
+  pfEmailInput.value = suggestedEmailValue;
+  clearEmailSuggestion();
+  scheduleEmailCheck();
+});
+
+pfCountrySearch.addEventListener("focus", function () { openCountryDropdown(""); });
+pfCountrySearch.addEventListener("input", function () { openCountryDropdown(pfCountrySearch.value); });
+pfCountrySearch.addEventListener("blur", function () { setTimeout(closeCountryDropdown, 150); });
+
+pfStateSearch.addEventListener("focus", function () { openStateDropdown(""); });
+pfStateSearch.addEventListener("input", function () {
+  const prevState = pfStateInput.value;
+  openStateDropdown(pfStateSearch.value);
+  if (pfStateSearch.value.trim() === "") {
+    pfStateInput.value = "";
+    setFieldFeedback("state", "", "");
+    if (prevState) {
+      pfCityInput.value = "";
+      setFieldFeedback("city", "", "");
+    }
+  }
+});
+pfStateSearch.addEventListener("blur", function () {
+  setTimeout(function () {
+    closeStateDropdown();
+    validateStateLocal();
+  }, 150);
+});
+
+pfEmailVerifyBtn.addEventListener("click", async function () {
+  pfEmailVerifyBtn.disabled = true;
+  setMessage(pfMsgEl, "Sending verification link...", false);
+  try {
+    const response = await fetch("/api/profile/email/request-verification", {
+      method: "POST",
+      headers: profileHeaders(),
+      body: JSON.stringify({})
+    });
+    const result = await response.json();
+    setMessage(pfMsgEl, result.message || result.error || "Request completed.", !response.ok);
+  } catch (error) {
+    setMessage(pfMsgEl, "Could not reach the server.", true);
+  }
+  pfEmailVerifyBtn.disabled = false;
 });
 
 pfSaveBtn.addEventListener("click", async function () {
-  clearInvalid();
-  const body = {};
-  Object.keys(pfFields).forEach(function (key) {
-    body[key] = document.getElementById(pfFields[key]).value;
-  });
-  pfSaveBtn.disabled = true;
-  setMessage(pfMsgEl, "Checking your details...", false);
+  const nameOk = validateFullNameLocal();
+  const stateOk = validateStateLocal();
+  const cityOk = validateCityLocal();
+  const cropOk = validateCropLocal();
+  if (!nameOk || !stateOk || !cityOk || !cropOk) {
+    setMessage(pfMsgEl, "Please fix the highlighted fields before saving.", true);
+    return;
+  }
+
+  const countryCode = pfCountrySelect.value || "IN";
+  const dial = (getSelectedCountryObj() || { dial: "91" }).dial;
+  const rawPhone = pfPhoneInput.value.trim();
+  const phoneToSend = rawPhone ? (rawPhone.startsWith("+") ? rawPhone : "+" + dial + rawPhone) : "";
+
+  const body = {
+    full_name: pfNameInput.value.trim(),
+    username: pfUsernameInput.value.trim(),
+    email: pfEmailInput.value.trim(),
+    country: countryCode,
+    phone: phoneToSend,
+    state: pfStateInput.value.trim(),
+    city: pfCityInput.value.trim(),
+    crop: pfCropInput.value.trim(),
+  };
+
+  isSavingProfile = true;
+  updateSaveButtonState();
+  setMessage(pfMsgEl, "Saving your profile...", false);
   let saved = false;
   try {
     const response = await fetch("/api/profile", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: profileHeaders(),
       body: JSON.stringify(body)
     });
     const result = await response.json();
     if (!response.ok) {
-      setMessage(pfMsgEl, result.error || "Could not save", true);
-      const input = result.field ? document.getElementById(pfFields[result.field]) : null;
-      if (input) { input.classList.add("invalid"); input.focus(); }
+      setMessage(pfMsgEl, result.error || "Could not save profile.", true);
+      if (result.field) {
+        setFieldFeedback(result.field, result.error || "Invalid value.", "error");
+        if (result.field === "email" && result.suggested_domain) {
+          showEmailSuggestion(result.suggested_domain, result.suggested_email);
+        }
+        const focusId = result.field === "country" ? "pf-country-search"
+                      : result.field === "state" ? "pf-state-search"
+                      : pfFields[result.field];
+        const el = focusId ? document.getElementById(focusId) : null;
+        if (el) el.focus();
+      }
     } else {
-      setMessage(pfMsgEl, "Profile saved.", false);
+      let msg = "Profile saved.";
+      if (result.email_verification_status === "sent") {
+        msg = "Profile saved. Verification link sent to your email.";
+      } else if (result.email_verification_status === "not configured") {
+        msg = "Profile saved. Email is pending verification (configure SMTP to send links).";
+      }
+      setMessage(pfMsgEl, msg, false);
       saved = true;
     }
   } catch (error) {
     setMessage(pfMsgEl, "Could not reach the server.", true);
   }
-  pfSaveBtn.disabled = false;
+  isSavingProfile = false;
+  updateSaveButtonState();
   if (saved) await loadProfile(true);
 });
 
@@ -903,7 +1529,7 @@ async function saveNotifySettings(overrides) {
   try {
     const response = await fetch("/api/profile/notifications", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: profileHeaders(),
       body: JSON.stringify(body)
     });
     const result = await response.json();
@@ -1046,7 +1672,11 @@ function openOnboarding() {
 
 async function finishOnboarding(goToProfile) {
   try {
-    await fetch("/api/profile/onboarded", { method: "POST" });
+    await fetch("/api/profile/onboarded", {
+      method: "POST",
+      headers: profileHeaders(),
+      body: JSON.stringify({})
+    });
   } catch (error) {
     console.log("Onboarding error:", error.message);
   }

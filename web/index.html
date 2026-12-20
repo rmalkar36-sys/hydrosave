@@ -134,14 +134,73 @@
         <summary>My profile</summary>
         <div class="panel-body">
           <div class="form-grid">
-            <label>Full name <input type="text" id="pf-name" maxlength="100"></label>
-            <label>Email <input type="email" id="pf-email" maxlength="150" placeholder="name@example.com"></label>
-            <label>Country <select id="pf-country"></select></label>
-            <label>Phone number <input type="tel" id="pf-phone" maxlength="20" placeholder="Number for this country"></label>
-            <label>Location (city or town) <input type="text" id="pf-location" maxlength="100"></label>
-            <label>Crop <input type="text" id="pf-crop" maxlength="60"></label>
+            <div class="field-group">
+              <label for="pf-name">Full name</label>
+              <input type="text" id="pf-name" maxlength="100" autocomplete="name" placeholder="e.g. Rutuja Malkar">
+              <small class="field-msg" id="err-full_name"></small>
+            </div>
+
+            <div class="field-group">
+              <label for="pf-username">Username</label>
+              <input type="text" id="pf-username" maxlength="30" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="e.g. rutuja_m">
+              <small class="field-msg" id="err-username"></small>
+            </div>
+
+            <div class="field-group field-span">
+              <div class="label-row">
+                <label for="pf-email">Email</label>
+                <span class="verify-badge hidden" id="pf-email-badge"></span>
+              </div>
+              <input type="email" id="pf-email" maxlength="150" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="name@example.com">
+              <small class="field-msg" id="err-email"></small>
+              <div class="email-actions">
+                <button type="button" class="link-btn dark hidden" id="pf-email-suggest"></button>
+                <button type="button" class="small-btn hidden" id="pf-email-verify">Send verification link</button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="pf-country-search">Country</label>
+              <div class="combo-wrap" id="pf-country-wrap">
+                <input type="text" id="pf-country-search" autocomplete="off" placeholder="Search country..." role="combobox" aria-expanded="false" aria-controls="pf-country-list">
+                <select id="pf-country" class="hidden" aria-hidden="true" tabindex="-1"></select>
+                <ul class="combo-list hidden" id="pf-country-list" role="listbox"></ul>
+              </div>
+              <small class="field-msg" id="err-country"></small>
+            </div>
+
+            <div class="field-group">
+              <label for="pf-phone">Phone number</label>
+              <div class="phone-input-wrap">
+                <span class="dial-prefix" id="pf-dial-prefix">+91</span>
+                <input type="tel" id="pf-phone" maxlength="20" autocomplete="tel-national" placeholder="Phone number">
+              </div>
+              <small class="field-msg" id="err-phone"></small>
+            </div>
+
+            <div class="field-group">
+              <label for="pf-state-search">State / Province / Region</label>
+              <div class="combo-wrap" id="pf-state-wrap">
+                <input type="text" id="pf-state-search" autocomplete="off" placeholder="Select country first..." role="combobox" aria-expanded="false" aria-controls="pf-state-list">
+                <input type="hidden" id="pf-state">
+                <ul class="combo-list hidden" id="pf-state-list" role="listbox"></ul>
+              </div>
+              <small class="field-msg" id="err-state"></small>
+            </div>
+
+            <div class="field-group">
+              <label for="pf-city">City</label>
+              <input type="text" id="pf-city" maxlength="100" autocomplete="address-level2" placeholder="e.g. Pune">
+              <small class="field-msg" id="err-city"></small>
+            </div>
+
+            <div class="field-group">
+              <label for="pf-crop">Crop</label>
+              <input type="text" id="pf-crop" maxlength="60" placeholder="e.g. Indian spinach">
+              <small class="field-msg" id="err-crop"></small>
+            </div>
           </div>
-          <button id="pf-save" class="primary-btn">Save profile</button>
+          <button id="pf-save" class="primary-btn" type="button">Save profile</button>
           <p class="control-msg" id="pf-msg"></p>
           <p class="help-note">Your details are stored only in your own HydroSave database and are used only to send you alerts.</p>
         </div>
