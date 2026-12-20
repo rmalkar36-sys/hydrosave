@@ -216,6 +216,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const IST_TIME_FMT = new Intl.DateTimeFormat("en-US", {
   timeZone: IST_TIMEZONE, hour: "numeric", minute: "2-digit", hour12: true
 });
+const IST_HOUR_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: IST_TIMEZONE, hour: "numeric", hour12: true
+});
 const IST_TIME_SEC_FMT = new Intl.DateTimeFormat("en-US", {
   timeZone: IST_TIMEZONE, hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true
 });
@@ -231,10 +234,10 @@ const IST_DAY_LABEL_FMT = new Intl.DateTimeFormat("en-GB", {
 
 // How each time range draws its IST time axis and detects missing-data gaps
 const RANGE_CONFIG = {
-  15:   { unit: "minute", stepMinutes: 5,   maxTicks: 6, gapMinMs: 2 * 60000,  gapMaxMs: 3 * 60000,  name: "Last 15 minutes" },
-  60:   { unit: "minute", stepMinutes: 15,  maxTicks: 7, gapMinMs: 5 * 60000,  gapMaxMs: 15 * 60000, name: "Last hour" },
-  360:  { unit: "hour",   stepMinutes: 60,  maxTicks: 7, gapMinMs: 15 * 60000, gapMaxMs: 30 * 60000, name: "Last 6 hours" },
-  1440: { unit: "hour",   stepMinutes: 240, maxTicks: 8, gapMinMs: 25 * 60000, gapMaxMs: 45 * 60000, name: "Last 24 hours" }
+  15:   { unit: "minute", stepMinutes: 5,    maxTicks: 6, gapMinMs: 2 * 60000,  gapMaxMs: 3 * 60000,  name: "Last 15 minutes" },
+  60:   { unit: "hour",   stepMinutes: 60,   maxTicks: 5, gapMinMs: 5 * 60000,  gapMaxMs: 15 * 60000, name: "Last hour" },
+  360:  { unit: "hour",   stepMinutes: 60,   maxTicks: 7, gapMinMs: 15 * 60000, gapMaxMs: 30 * 60000, name: "Last 6 hours" },
+  1440: { unit: "day",    stepMinutes: 1440, maxTicks: 4, gapMinMs: 25 * 60000, gapMaxMs: 45 * 60000, name: "Last 24 hours" }
 };
 
 const LINE_COLOURS = ["#1F6B45", "#D68A2E"];
@@ -276,14 +279,33 @@ function parseSensorValue(value) {
 }
 
 // Generate ticks aligned to IST (+05:30) boundaries rather than browser timezone
-// so hourly ticks hit :00 IST and midnight marks hit 12:00 AM IST everywhere.
+// so hourly ticks hit :00 IST and midnight marks hit 12 AM IST everywhere.
 function buildIstTicks(scale) {
   const range = RANGE_CONFIG[selectedMinutes] || RANGE_CONFIG[60];
-  const stepMs = range.stepMinutes * 60000;
   const startMs = scale.min;
   const endMs = scale.max;
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return;
 
+  // 24 hours: show direct IST date ticks (start date and next date across midnight)
+  if (selectedMinutes === 1440) {
+    const startKey = formatIstDateKey(startMs);
+    const endKey = formatIstDateKey(endMs);
+    const firstMidnight = Math.ceil((startMs + IST_OFFSET_MS) / DAY_MS) * DAY_MS - IST_OFFSET_MS;
+    const ticks = [{ value: startMs, major: isIstMidnight(startMs) }];
+    if (firstMidnight > startMs && firstMidnight <= endMs) {
+      if (firstMidnight - startMs < 2 * 3600000) {
+        ticks.push({ value: Math.min(endMs, Math.max(firstMidnight, startMs + 3 * 3600000)), major: false });
+      } else {
+        ticks.push({ value: firstMidnight, major: true });
+      }
+    } else if (endKey !== startKey) {
+      ticks.push({ value: endMs, major: isIstMidnight(endMs) });
+    }
+    scale.ticks = ticks;
+    return;
+  }
+
+  const stepMs = range.stepMinutes * 60000;
   const firstShifted = Math.ceil((startMs + IST_OFFSET_MS) / stepMs) * stepMs;
   const ticks = [];
   for (let shifted = firstShifted; shifted <= endMs + IST_OFFSET_MS; shifted += stepMs) {
@@ -295,19 +317,20 @@ function buildIstTicks(scale) {
   scale.ticks = ticks;
 }
 
-// Tick text in IST on every chart:
-// - 15 min / 1 hour / 6 hours: readable 12-hour AM/PM clock time (with date on midnight/date change)
-// - 24 hours: date + time on every tick to distinguish previous and current dates across midnight
+// Tick text in 12-hour IST on every chart:
+// - 15 min: 5:25 PM, 5:30 PM, 5:35 PM (with date on midnight/date change)
+// - 1 hour & 6 hours: 1 PM, 2 PM, 3 PM (with date on midnight/date change)
+// - 24 hours: direct dates (e.g. 19 Dec, 20 Dec)
 function makeTickLabel() {
   return function (label, index, ticks) {
     const tick = ticks[index];
     if (!tick) return label;
     const when = new Date(tick.value);
-    const time = IST_TIME_FMT.format(when);
     const date = IST_DATE_FMT.format(when);
     if (selectedMinutes === 1440) {
-      return [time, date];
+      return date;
     }
+    const time = selectedMinutes === 15 ? IST_TIME_FMT.format(when) : IST_HOUR_FMT.format(when);
     const prevTick = index > 0 ? ticks[index - 1] : null;
     const dateChanged = prevTick && formatIstDateKey(prevTick.value) !== formatIstDateKey(tick.value);
     if (dateChanged || isIstMidnight(tick.value)) {
@@ -413,7 +436,7 @@ CHARTS.forEach(function (cfg) {
           type: "time",
           time: {
             unit: "minute",
-            displayFormats: { minute: "h:mm a", hour: "h:mm a" }
+            displayFormats: { minute: "h:mm a", hour: "h a", day: "dd MMM" }
           },
           afterBuildTicks: buildIstTicks,
           ticks: {
@@ -492,13 +515,21 @@ async function refreshCharts() {
     const gapThresholdMs = computeGapThresholdMs(rows, requestedMinutes);
     rangeBannerEl.textContent = range.name + ": " + bannerTime(startTime) + "  to  " + bannerTime(endTime) + " IST";
 
+    const HOUR_MS = 60 * 60000;
+    const axisMin = requestedMinutes === 60
+      ? Math.floor((startTime + IST_OFFSET_MS) / HOUR_MS) * HOUR_MS - IST_OFFSET_MS
+      : startTime;
+    const axisMax = requestedMinutes === 60
+      ? Math.ceil((endTime + IST_OFFSET_MS) / HOUR_MS) * HOUR_MS - IST_OFFSET_MS
+      : endTime;
+
     CHARTS.forEach(function (cfg) {
       const item = chartObjects[cfg.id];
       const xAxis = item.chart.options.scales.x;
       xAxis.time.unit = range.unit;
       xAxis.ticks.maxTicksLimit = range.maxTicks;
-      xAxis.min = startTime;
-      xAxis.max = endTime;
+      xAxis.min = axisMin;
+      xAxis.max = axisMax;
       item.chart.$gapThresholdMs = gapThresholdMs;
 
       cfg.series.forEach(function (s, i) {
@@ -508,10 +539,10 @@ async function refreshCharts() {
       });
       if (item.sensor) {
         item.chart.data.datasets[1].data = [
-          { x: startTime, y: item.sensor.min }, { x: endTime, y: item.sensor.min }
+          { x: axisMin, y: item.sensor.min }, { x: axisMax, y: item.sensor.min }
         ];
         item.chart.data.datasets[2].data = [
-          { x: startTime, y: item.sensor.max }, { x: endTime, y: item.sensor.max }
+          { x: axisMin, y: item.sensor.max }, { x: axisMax, y: item.sensor.max }
         ];
       }
       item.statEl.textContent = cfg.series.map(function (s) {
