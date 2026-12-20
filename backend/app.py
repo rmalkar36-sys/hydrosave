@@ -2,7 +2,7 @@ import os
 import re
 import smtplib
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 
 import mysql.connector
@@ -50,11 +50,35 @@ def get_connection():
     )
 
 
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
 def clean_row(row):
     # JSON cannot hold datetime objects, so turn them into text
     for key, value in row.items():
         if isinstance(value, datetime):
             row[key] = value.isoformat()
+    return row
+
+
+def set_session_ist(conn):
+    # Align MySQL TIMESTAMP reads and NOW()/CURDATE() to IST (+05:30).
+    # Numeric offset works even when MySQL timezone tables are not loaded.
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SET time_zone = '+05:30'")
+    finally:
+        cursor.close()
+
+
+def clean_history_row(row):
+    # Attach +05:30 to naive IST datetimes from MySQL without double conversion
+    for key, value in row.items():
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                row[key] = value.replace(tzinfo=IST).isoformat()
+            else:
+                row[key] = value.astimezone(IST).isoformat()
     return row
 
 
@@ -416,21 +440,23 @@ def get_latest():
 def get_history():
     device_id = request.args.get("device_id", "hydrosave-01")
     try:
-        minutes = int(request.args.get("minutes", 60))
-        limit = min(int(request.args.get("limit", 500)), 5000)
+        minutes = max(1, min(int(request.args.get("minutes", 60)), 10080))
+        limit = max(1, min(int(request.args.get("limit", 500)), 5000))
     except ValueError:
         return jsonify({"error": "minutes and limit must be numbers"}), 400
 
     conn = get_connection()
     try:
+        set_session_ist(conn)
         rows = query_all(
             conn, "SELECT * FROM readings WHERE device_id = %s "
                   "AND recorded_at >= NOW() - INTERVAL %s MINUTE "
-                  "ORDER BY id DESC LIMIT %s", (device_id, minutes, limit))
+                  "ORDER BY recorded_at DESC, id DESC LIMIT %s",
+            (device_id, minutes, limit))
     finally:
         conn.close()
     rows.reverse()   # oldest first, which is what charts expect
-    return jsonify([clean_row(row) for row in rows])
+    return jsonify([clean_history_row(row) for row in rows])
 
 
 @app.route("/api/stats/daily")
@@ -443,6 +469,7 @@ def get_daily_stats():
 
     conn = get_connection()
     try:
+        set_session_ist(conn)
         rows = query_all(
             conn,
             "SELECT DATE(recorded_at) AS day, COUNT(*) AS readings, "

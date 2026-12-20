@@ -209,35 +209,125 @@ const CHARTS = [
       { key: "air_temp_c",   label: "Air" } ] },
   { id: "humidity",    title: "Humidity (%)",     series: [{ key: "humidity_pct", label: "Humidity" }] },
 ];
-const LAST_CHART_ID = CHARTS[CHARTS.length - 1].id;
+const IST_TIMEZONE = "Asia/Kolkata";
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-// How each time range draws its time axis
+const IST_TIME_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: IST_TIMEZONE, hour: "numeric", minute: "2-digit", hour12: true
+});
+const IST_TIME_SEC_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: IST_TIMEZONE, hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true
+});
+const IST_DATE_FMT = new Intl.DateTimeFormat("en-GB", {
+  timeZone: IST_TIMEZONE, day: "2-digit", month: "short"
+});
+const IST_DATE_KEY_FMT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: IST_TIMEZONE, year: "numeric", month: "2-digit", day: "2-digit"
+});
+const IST_DAY_LABEL_FMT = new Intl.DateTimeFormat("en-GB", {
+  timeZone: IST_TIMEZONE, weekday: "short", day: "2-digit", month: "short"
+});
+
+// How each time range draws its IST time axis and detects missing-data gaps
 const RANGE_CONFIG = {
-  15:   { unit: "minute", maxTicks: 6, name: "Last 15 minutes" },
-  60:   { unit: "minute", maxTicks: 7, name: "Last hour" },
-  360:  { unit: "hour",   maxTicks: 7, name: "Last 6 hours" },
-  1440: { unit: "hour",   maxTicks: 9, name: "Last 24 hours" }
+  15:   { unit: "minute", stepMinutes: 5,   maxTicks: 6, gapMinMs: 2 * 60000,  gapMaxMs: 3 * 60000,  name: "Last 15 minutes" },
+  60:   { unit: "minute", stepMinutes: 15,  maxTicks: 7, gapMinMs: 5 * 60000,  gapMaxMs: 15 * 60000, name: "Last hour" },
+  360:  { unit: "hour",   stepMinutes: 60,  maxTicks: 7, gapMinMs: 15 * 60000, gapMaxMs: 30 * 60000, name: "Last 6 hours" },
+  1440: { unit: "hour",   stepMinutes: 240, maxTicks: 8, gapMinMs: 25 * 60000, gapMaxMs: 45 * 60000, name: "Last 24 hours" }
 };
 
 const LINE_COLOURS = ["#1F6B45", "#D68A2E"];
 let selectedMinutes = 60;
+let chartsRequestId = 0;
 const chartObjects = {};
 const chartsEl = document.getElementById("charts");
 const rangeBannerEl = document.getElementById("range-banner");
 
-// Tick text: the time on every chart; the date only on the bottom chart,
-// at the start and wherever midnight passes
-function makeTickLabel(withDates) {
+// Parse timestamps without double conversion: respect explicit offsets (Z / ±HH:MM),
+// and treat naive strings as IST (+05:30).
+function parseHistoryTimestamp(value) {
+  if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value !== "string") return NaN;
+  const trimmed = value.trim().replace(" ", "T");
+  const hasOffset = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  const parsed = new Date(hasOffset ? trimmed : trimmed + "+05:30").getTime();
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
+
+function formatIstDateKey(ms) {
+  return IST_DATE_KEY_FMT.format(new Date(ms));
+}
+
+function isIstMidnight(ms) {
+  return ((ms + IST_OFFSET_MS) % DAY_MS) === 0;
+}
+
+function formatIstTooltip(ms) {
+  const when = new Date(ms);
+  return IST_DATE_FMT.format(when) + ", " + IST_TIME_SEC_FMT.format(when) + " IST";
+}
+
+function parseSensorValue(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+// Generate ticks aligned to IST (+05:30) boundaries rather than browser timezone
+// so hourly ticks hit :00 IST and midnight marks hit 12:00 AM IST everywhere.
+function buildIstTicks(scale) {
+  const range = RANGE_CONFIG[selectedMinutes] || RANGE_CONFIG[60];
+  const stepMs = range.stepMinutes * 60000;
+  const startMs = scale.min;
+  const endMs = scale.max;
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return;
+
+  const firstShifted = Math.ceil((startMs + IST_OFFSET_MS) / stepMs) * stepMs;
+  const ticks = [];
+  for (let shifted = firstShifted; shifted <= endMs + IST_OFFSET_MS; shifted += stepMs) {
+    const value = shifted - IST_OFFSET_MS;
+    if (value >= startMs && value <= endMs) {
+      ticks.push({ value: value, major: isIstMidnight(value) });
+    }
+  }
+  scale.ticks = ticks;
+}
+
+// Tick text in IST on every chart:
+// - 15 min / 1 hour / 6 hours: readable 12-hour AM/PM clock time (with date on midnight/date change)
+// - 24 hours: date + time on every tick to distinguish previous and current dates across midnight
+function makeTickLabel() {
   return function (label, index, ticks) {
     const tick = ticks[index];
     if (!tick) return label;
     const when = new Date(tick.value);
-    const time = when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-    if (withDates && selectedMinutes >= 360 && (tick.major || index === 0)) {
-      return [time, when.toLocaleDateString([], { day: "2-digit", month: "short" })];
+    const time = IST_TIME_FMT.format(when);
+    const date = IST_DATE_FMT.format(when);
+    if (selectedMinutes === 1440) {
+      return [time, date];
+    }
+    const prevTick = index > 0 ? ticks[index - 1] : null;
+    const dateChanged = prevTick && formatIstDateKey(prevTick.value) !== formatIstDateKey(tick.value);
+    if (dateChanged || isIstMidnight(tick.value)) {
+      return [time, date];
     }
     return time;
   };
+}
+
+function computeGapThresholdMs(rows, minutes) {
+  const range = RANGE_CONFIG[minutes] || RANGE_CONFIG[60];
+  const intervals = [];
+  for (let i = 1; i < rows.length; i++) {
+    const dt = rows[i]._ts - rows[i - 1]._ts;
+    if (dt > 0) intervals.push(dt);
+  }
+  if (intervals.length < 3) return range.gapMinMs;
+  intervals.sort(function (a, b) { return a - b; });
+  const median = intervals[Math.floor(intervals.length / 2)];
+  return Math.min(range.gapMaxMs, Math.max(range.gapMinMs, median * 2.5));
 }
 
 // Build the empty charts once, when the page loads
@@ -250,9 +340,39 @@ CHARTS.forEach(function (cfg) {
   chartsEl.appendChild(box);
 
   const datasets = cfg.series.map(function (s, i) {
-    return { label: s.label, data: [], borderColor: LINE_COLOURS[i],
-             backgroundColor: LINE_COLOURS[i], borderWidth: 2,
-             pointRadius: 0, tension: 0.25 };
+    const lineColor = LINE_COLOURS[i];
+    return {
+      label: s.label,
+      data: [],
+      borderColor: lineColor,
+      backgroundColor: lineColor,
+      borderWidth: 2,
+      tension: 0.25,
+      spanGaps: false,
+      pointRadius: function (ctx) {
+        const data = ctx.dataset.data;
+        const idx = ctx.dataIndex;
+        const curr = data && data[idx];
+        if (!curr || curr.y === null || curr.y === undefined) return 0;
+        if (data.length <= 3) return 3;
+        const gapMs = ctx.chart.$gapThresholdMs || RANGE_CONFIG[selectedMinutes].gapMinMs;
+        const prev = data[idx - 1];
+        const next = data[idx + 1];
+        const gapLeft = !prev || prev.y === null || prev.y === undefined || (curr.x - prev.x) > gapMs;
+        const gapRight = !next || next.y === null || next.y === undefined || (next.x - curr.x) > gapMs;
+        return (gapLeft && gapRight) ? 3 : 0;
+      },
+      pointHoverRadius: 4,
+      segment: {
+        borderColor: function (ctx) {
+          const gapMs = ctx.chart.$gapThresholdMs || RANGE_CONFIG[selectedMinutes].gapMinMs;
+          if (ctx.p0 && ctx.p1 && (ctx.p1.parsed.x - ctx.p0.parsed.x) > gapMs) {
+            return "rgba(0,0,0,0)";
+          }
+          return lineColor;
+        }
+      }
+    };
   });
 
   // Single-sensor charts also get dashed lines for the ideal min and max
@@ -276,21 +396,33 @@ CHARTS.forEach(function (cfg) {
       normalized: true,
       interaction: { mode: "index", intersect: false },
       layout: { padding: { right: 8 } },
-      plugins: { legend: { display: cfg.series.length > 1 } },
+      plugins: {
+        legend: { display: cfg.series.length > 1 },
+        tooltip: {
+          callbacks: {
+            title: function (items) {
+              if (!items || !items.length) return "";
+              const x = items[0].parsed.x;
+              return Number.isFinite(x) ? formatIstTooltip(x) : "";
+            }
+          }
+        }
+      },
       scales: {
         x: {
           type: "time",
           time: {
             unit: "minute",
-            tooltipFormat: "dd MMM, HH:mm:ss",
-            displayFormats: { minute: "HH:mm", hour: "HH:mm" }
+            displayFormats: { minute: "h:mm a", hour: "h:mm a" }
           },
+          afterBuildTicks: buildIstTicks,
           ticks: {
             autoSkip: true,
+            autoSkipPadding: 8,
             maxTicksLimit: 7,
             maxRotation: 0,
             major: { enabled: true },
-            callback: makeTickLabel(cfg.id === LAST_CHART_ID)
+            callback: makeTickLabel()
           }
         },
         y: {
@@ -317,8 +449,8 @@ function downsample(rows) {
 function seriesText(rows, series) {
   const sensor = findSensor(series.key);
   const decimals = sensor ? sensor.decimals + 1 : 1;
-  const values = rows.map(function (r) { return r[series.key]; })
-                     .filter(function (v) { return v !== null && v !== undefined; });
+  const values = rows.map(function (r) { return parseSensorValue(r[series.key]); })
+                     .filter(function (v) { return v !== null; });
   if (values.length === 0) return series.label + ": no data";
   return series.label + " now " + values[values.length - 1].toFixed(decimals) +
          " (low " + Math.min.apply(null, values).toFixed(decimals) +
@@ -326,25 +458,39 @@ function seriesText(rows, series) {
 }
 
 function bannerTime(ms) {
-  return new Date(ms).toLocaleString([], {
-    day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
-  });
+  const when = new Date(ms);
+  return IST_DATE_FMT.format(when) + ", " + IST_TIME_FMT.format(when);
 }
 
-// Fetch the history and draw it on a time axis that spans the chosen range
+// Fetch the history and draw it on a rolling IST time axis that spans the chosen range
 async function refreshCharts() {
+  const requestedMinutes = selectedMinutes;
+  const requestId = ++chartsRequestId;
   try {
     const url = "/api/readings/history?device_id=" + DEVICE_ID +
-                "&minutes=" + selectedMinutes + "&limit=5000";
+                "&minutes=" + requestedMinutes + "&limit=5000";
     const response = await fetch(url);
     if (!response.ok) throw new Error("history request failed");
-    const allRows = await response.json();
-    const rows = downsample(allRows);
+    const rawRows = await response.json();
+    if (requestId !== chartsRequestId) return;
 
     const endTime = Date.now();
-    const startTime = endTime - selectedMinutes * 60000;
-    const range = RANGE_CONFIG[selectedMinutes];
-    rangeBannerEl.textContent = range.name + ": " + bannerTime(startTime) + "  to  " + bannerTime(endTime);
+    const startTime = endTime - requestedMinutes * 60000;
+    const range = RANGE_CONFIG[requestedMinutes];
+
+    // Keep only valid readings inside the rolling window, sorted chronologically
+    const allRows = rawRows.map(function (r) {
+      return Object.assign({ _ts: parseHistoryTimestamp(r.recorded_at) }, r);
+    }).filter(function (r) {
+      return Number.isFinite(r._ts) && r._ts >= startTime;
+    }).sort(function (a, b) {
+      if (a._ts !== b._ts) return a._ts - b._ts;
+      return (a.id || 0) - (b.id || 0);
+    });
+
+    const rows = downsample(allRows);
+    const gapThresholdMs = computeGapThresholdMs(rows, requestedMinutes);
+    rangeBannerEl.textContent = range.name + ": " + bannerTime(startTime) + "  to  " + bannerTime(endTime) + " IST";
 
     CHARTS.forEach(function (cfg) {
       const item = chartObjects[cfg.id];
@@ -353,10 +499,11 @@ async function refreshCharts() {
       xAxis.ticks.maxTicksLimit = range.maxTicks;
       xAxis.min = startTime;
       xAxis.max = endTime;
+      item.chart.$gapThresholdMs = gapThresholdMs;
 
       cfg.series.forEach(function (s, i) {
         item.chart.data.datasets[i].data = rows.map(function (r) {
-          return { x: new Date(r.recorded_at).getTime(), y: r[s.key] };
+          return { x: r._ts, y: parseSensorValue(r[s.key]) };
         });
       });
       if (item.sensor) {
@@ -380,7 +527,9 @@ async function refreshCharts() {
 // Range buttons (15 min, 1 hour, ...)
 document.querySelectorAll("#range-buttons button").forEach(function (button) {
   button.addEventListener("click", function () {
-    selectedMinutes = Number(button.dataset.minutes);
+    const minutes = Number(button.dataset.minutes);
+    if (!RANGE_CONFIG[minutes]) return;
+    selectedMinutes = minutes;
     document.querySelectorAll("#range-buttons button").forEach(function (b) {
       b.classList.remove("active");
     });
@@ -392,9 +541,9 @@ document.querySelectorAll("#range-buttons button").forEach(function (button) {
 // ================= HISTORY TAB: DAILY AVERAGES =================
 
 function formatDay(dayText) {
-  const day = new Date(dayText + "T00:00:00");
-  const isToday = day.toDateString() === new Date().toDateString();
-  const text = day.toLocaleDateString([], { weekday: "short", day: "2-digit", month: "short" });
+  const day = new Date(dayText + "T00:00:00+05:30");
+  const isToday = dayText === formatIstDateKey(Date.now());
+  const text = IST_DAY_LABEL_FMT.format(day);
   return isToday ? text + " (today)" : text;
 }
 
